@@ -38,4 +38,4 @@ When everything is setup...
 - To run it in qemu, run `make run`.
 
 # PULL REQUESTS
-If there is a problem and you know the solution, please create a pull request to fix it. I can't catch every problem, and seeing what other people catch is really helpful.
+Because this is a legacy version, no new PRs can be made. You can download this code and modify it as you will, but this will no longer be maintained.

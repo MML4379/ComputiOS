@@ -36,6 +36,3 @@ When everything is setup...
 - First run `make clean` to make sure there's no build folder with garbage or old output files.
 - Then run `make` to create the build folder and compile everything there.
 - To run it in qemu, run `make run`.
-
-# PULL REQUESTS
-Because this is a legacy version, no new PRs can be made. You can download this code and modify it as you will, but this will no longer be maintained.

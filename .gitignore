@@ -1,0 +1,30 @@
+# Build output directory
+build/
+
+# Compiled objects, binaries, and disk images
+*.o
+*.d
+*.bin
+*.elf
+*.img
+*.iso
+*.map
+*.sym
+
+# Clangd / LSP caches
+.cache/
+compile_commands.json
+
+# Debug & QEMU logs
+*.log
+
+# Editor / IDE files
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store

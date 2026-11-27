@@ -3,7 +3,6 @@ global gdt_flush
 global tss_flush
 
 gdt_flush:
-    cli
     lgdt [rdi]
 
     mov ax, 0x10          ; kernel data
@@ -21,10 +20,9 @@ gdt_flush:
     retfq
 
 .reload:
-    sti
     ret
 
 tss_flush:
-    mov ax, 0x28          ; TSS selector
+    mov ax, 0x28          ; TSS selector (RPL 0)
     ltr ax
     ret

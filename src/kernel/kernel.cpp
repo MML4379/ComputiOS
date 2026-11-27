@@ -51,9 +51,7 @@ BootInfo* bootinfo = (BootInfo*)FB_INFO_PHYS;
 extern "C" void kernel_main() {
     // 1. CPU state
     gdt_init();
-    tss_init();
     idt_init();
-    tss_flush();
 
     // 2. Early logging
     serial_init();

@@ -2,17 +2,16 @@
 
 global kernel_entry
 extern kernel_main
+extern kernel_stack_top
 
 section .start
 
 kernel_entry:
-    ; ensure stack is 16-byte aligned before calling kernel
-    ; it usually is, but don't assume that it is
-    mov rbp, 0
-    and rsp, -16
-    sub rsp, 8 ; make it like a call frame (SysV alignment)
+    cli
+    xor rbp, rbp
+    mov rsp, [rel kernel_stack_top] ; 16-byte aligned top of kernel_stack
 
-    call kernel_main
+    call kernel_main                ; pushes 8-byte return addr -> SysV ABI compliant
 
 .hang:
     cli

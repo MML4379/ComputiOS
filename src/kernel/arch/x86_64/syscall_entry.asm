@@ -31,4 +31,4 @@ syscall_entry:
     pop rbp
 
     swapgs
-    sysretq
+    o64 sysret

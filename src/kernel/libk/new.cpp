@@ -1,10 +1,28 @@
-#include <mm/heap.hpp>
 #include <libk/types.hpp>
+#include <mm/heap.hpp>
 
-extern "C" void* operator new(size_t size) { return kmalloc(size); }
+using size_t = decltype(sizeof(0));
 
-extern "C" void operator delete(void* ptr) noexcept { kfree(ptr); }
+void* operator new(size_t size) {
+    return kmalloc(size);
+}
 
-extern "C" void* operator new[](size_t size) { return kmalloc(size); }
+void* operator new[](size_t size) {
+    return kmalloc(size);
+}
 
-extern "C" void operator delete[](void* ptr) noexcept { kfree(ptr); }
+void operator delete(void* ptr) noexcept {
+    kfree(ptr);
+}
+
+void operator delete[](void* ptr) noexcept {
+    kfree(ptr);
+}
+
+void operator delete(void* ptr, size_t) noexcept {
+    kfree(ptr);
+}
+
+void operator delete[](void* ptr, size_t) noexcept {
+    kfree(ptr);
+}

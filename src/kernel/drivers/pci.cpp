@@ -36,7 +36,7 @@ void pci_init() {
 
     int row = 6;
 
-    for (uint8 bus = 0; bus < 256; ++bus) {
+    for (uint16 bus = 0; bus < 256; ++bus) {
         for (uint8 dev = 0; dev < 32; ++dev) {
             for (uint8 func = 0; func < 8; ++func) {
 

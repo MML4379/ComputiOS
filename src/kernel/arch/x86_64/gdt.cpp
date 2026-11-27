@@ -1,4 +1,5 @@
 #include "gdt.hpp"
+#include "tss.hpp"
 #include <kernel/libk/kprint.hpp>
 
 struct GDTEntry {
@@ -8,38 +9,22 @@ struct GDTEntry {
     uint8 access;
     uint8 gran;
     uint8 base_high;
-}__attribute__((packed));
+} __attribute__((packed));
+
+struct TSSHighEntry {
+    uint32 base_upper;
+    uint32 reserved;
+} __attribute__((packed));
 
 struct GDTPtr {
     uint16 limit;
     uint64 base;
-}__attribute__((packed));
-
-struct TSS {
-    uint32 reserved0;
-    uint64 rsp0;
-    uint64 rsp1;
-    uint64 rsp2;
-    uint64 reserved1;
-    uint64 ist1;
-    uint64 ist2;
-    uint64 ist3;
-    uint64 ist4;
-    uint64 ist5;
-    uint64 ist6;
-    uint64 ist7;
-    uint64 reserved2;
-    uint16 reserved3;
-    uint16 io_map;
-}__attribute__((packed));
+} __attribute__((packed));
 
 static GDTEntry gdt[7];
 static GDTPtr gdt_ptr;
-static TSS tss;
 
 extern "C" void gdt_flush(uint64);
-extern uint8 kernel_stack_top[];
-extern uint8 ist_df_stack_top[];
 
 static void set_entry(int i, uint32 base, uint32 limit, uint8 access, uint8 gran) {
     gdt[i] = {
@@ -53,24 +38,31 @@ static void set_entry(int i, uint32 base, uint32 limit, uint8 access, uint8 gran
 }
 
 void gdt_init() {
+    tss_init();
+
     set_entry(0, 0, 0, 0, 0);
 
-    set_entry(1, 0, 0, 0x9A, 0x20); // kernel code
-    set_entry(2, 0, 0, 0x92, 0x20); // kernel data
+    set_entry(1, 0, 0, 0x9A, 0x20); // 0x08: kernel code (64-bit)
+    set_entry(2, 0, 0, 0x92, 0x00); // 0x10: kernel data
 
-    set_entry(3, 0, 0, 0xFA, 0x20); // user code
-    set_entry(4, 0, 0, 0xF2, 0x20); // user data
+    set_entry(3, 0, 0, 0xFA, 0x20); // 0x18: user code (note: swap 3 & 4 if using sysretq!)
+    set_entry(4, 0, 0, 0xF2, 0x00); // 0x20: user data
 
     uint64 base  = (uint64)&tss;
-    uint64 limit = sizeof(TSS) - 1;
+    uint32 limit = sizeof(TSS) - 1;
 
-    set_entry(5, base & 0xFFFFFFFF, limit, 0x89, 0x00);
-    set_entry(6, base >> 32, 0, 0, 0);
+    // 0x28: 64-bit Available TSS (16 bytes across entries 5 and 6)
+    set_entry(5, (uint32)(base & 0xFFFFFFFF), limit, 0x89, 0x00);
+
+    TSSHighEntry* tss_high = reinterpret_cast<TSSHighEntry*>(&gdt[6]);
+    tss_high->base_upper = (uint32)(base >> 32);
+    tss_high->reserved   = 0;
 
     gdt_ptr.limit = sizeof(gdt) - 1;
     gdt_ptr.base  = (uint64)&gdt;
 
     gdt_flush((uint64)&gdt_ptr);
+    tss_flush();
 
-    kputs("CPOSKRNL: GDT loaded");
+    kputs("CPOSKRNL: GDT & TSS loaded");
 }

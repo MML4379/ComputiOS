@@ -19,10 +19,10 @@ extern "C" void exception_dispatch(InterruptFrame* frame) {
             cr2 < KERNEL_HEAP_END) {
                 uint64 page = cr2 & ~0xFFF;
 
-                uint64* phys = (uint64*)pmm::alloc_frame();
+                uint64 phys = (uint64)pmm::alloc_frame();
                 if (!phys) panic("Out of memory in PF handler!");
 
-                vmm::map_page(page, *phys, vmm::PAGE_PRESENT | vmm::PAGE_RW);
+                vmm::map_page(page, phys, vmm::PAGE_PRESENT | vmm::PAGE_RW);
 
                 return;
             }
@@ -36,6 +36,7 @@ extern "C" void exception_dispatch(InterruptFrame* frame) {
         return;
     }
 
+    kprintf("EXCEPTION vec=%d err=%x rip=%x", frame->vector, frame->error, frame->rip);
     panic("Unhandled exception");
 }
 

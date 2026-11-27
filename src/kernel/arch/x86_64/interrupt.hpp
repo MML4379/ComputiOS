@@ -9,13 +9,13 @@ struct PageFaultInfo {
     bool instruction;
 };
 
-static PageFaultInfo decode_pf(uint64 err) {
+inline PageFaultInfo decode_pf(uint64 err) {
     return {
-        .present = err & 1,
-        .write = err & 2,
-        .user = err & 4,
-        .reserved = err & 8,
-        .instruction = err & 16
+        .present     = (err & 1) != 0,
+        .write       = (err & 2) != 0,
+        .user        = (err & 4) != 0,
+        .reserved    = (err & 8) != 0,
+        .instruction = (err & 16) != 0
     };
 }
 

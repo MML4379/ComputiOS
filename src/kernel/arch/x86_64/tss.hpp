@@ -21,6 +21,9 @@ struct TSS {
     uint64 reserved2;
     uint16 reserved3;
     uint16 io_map;
-}__attribute__((packed));
+} __attribute__((packed));
+
+extern TSS tss;
 
 void tss_init();
+extern "C" void tss_flush();

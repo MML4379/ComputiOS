@@ -73,7 +73,6 @@ namespace gfx {
 
     if (!enable) {
         if (g_back) {
-            // adjust if your heap uses different names
             kfree(g_back);
             g_back = nullptr;
         }
@@ -103,11 +102,31 @@ namespace gfx {
     void present() {
         if (!g_ready || !g_double || !g_back) return;
 
-        const uint64 bytes = (uint64)g_fb.pitch * (uint64)g_fb.height;
-        volatile uint8* dst = (volatile uint8*)g_lfb;
-        const uint8* src = (const uint8*)g_back;
+        const uint64 qwords = ((uint64)g_fb.pitch * (uint64)g_fb.height) / 8;
+        volatile uint64* dst = (volatile uint64*)g_lfb;
+        const uint64* src = (const uint64*)g_back;
 
-        for (uint64 i = 0; i < bytes; i++) dst[i] = src[i];
+        for (uint64 i = 0; i < qwords; i++) dst[i] = src[i];
+    }
+
+    void present_rect(Rect r) {
+        if (!g_ready || !g_double || !g_back) return;
+        if (r.w <= 0 || r.h <= 0) return;
+
+        int32 x0 = r.x < 0 ? 0 : r.x;
+        int32 y0 = r.y < 0 ? 0 : r.y;
+        int32 x1 = r.x + r.w - 1;
+        int32 y1 = r.y + r.h - 1;
+        if (x1 >= (int32)g_fb.width) x1 = (int32)g_fb.width - 1;
+        if (y1 >= (int32)g_fb.height) y1 = (int32)g_fb.height - 1;
+
+        for (int32 y = y0; y <= y1; y++) {
+            uint64 off = (uint64)y * g_fb.pitch + (uint64)x0 * 4;
+            volatile uint32* dst = (volatile uint32*)(g_lfb + off);
+            const uint32* src = (const uint32*)(g_back + off);
+            int32 count = x1 - x0 + 1;
+            for (int32 i = 0; i < count; i++) dst[i] = src[i];
+        }
     }
 
     uint32 width()  { return g_fb.width; }
@@ -204,7 +223,6 @@ namespace gfx {
         for (int row = 0; row < 16; row++) {
             uint8 bits = (uint8)glyph[row];
 
-            // If the font renders mirrored, swap to (bits >> col) & 1
             for (int col = 0; col < 8; col++) {
                 bool on = (bits >> (7 - col)) & 1;
                 if (on) put_pixel(x + col, y + row, fg);
@@ -219,7 +237,7 @@ namespace gfx {
         while (*s) {
             if (*s == '\n') { cx = x; y += 16; s++; continue; }
             draw_char(cx, y, *s, fg, Color::hex(0), false);
-            cx += 16;
+            cx += 8;
             s++;
         }
     }
@@ -230,7 +248,7 @@ namespace gfx {
         while (*s) {
             if (*s == '\n') { cx = x; y += 16; s++; continue; }
             draw_char(cx, y, *s, fg, bg, true);
-            cx += 16;
+            cx += 8;
             s++;
         }
     }
@@ -240,7 +258,7 @@ namespace gfx {
     static int g_win_count = 0;
 
     static const char* g_status_left = "ComputiOS";
-    static const char* g_status_right = "1280x720";
+    static const char* g_status_right = "1.00.0";
 
     void ui_begin() {
         g_win_count = 0;
@@ -295,7 +313,8 @@ namespace gfx {
 
         draw_text(bar.x + 6, bar.y + 4, g_status_left, Color::rgb(220,220,230));
 
-        // Right text: crude right-align by strlen*8 (no libc; do manual)
+        // Right text: crude right-align by strlen*8
+        // TODO: Make this cleaner
         int len = 0;
         for (const char* p = g_status_right; p && *p; ++p) len++;
         int32 rx = (int32)g_fb.width - 6 - len * 16;

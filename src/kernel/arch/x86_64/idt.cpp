@@ -27,7 +27,7 @@ static void set_gate(int vec, void* handler, uint8 ist = 0) {
 }
 
 void idt_init() {
-    for (int i = 0; i < 256; i++) {
+    for (int i = 0; i < 48; i++) {
         set_gate(i, isr_stub_table[i], (i == 8 || i == 14) ? 1 : 0);
     }
 

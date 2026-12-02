@@ -49,24 +49,36 @@ idt_flush:
 
 %macro ISR_NOERR 1
 isr%1:
-    PUSH_REGS
     push 0
     push %1
+    PUSH_REGS
     mov rdi, rsp
     call exception_dispatch
-    add rsp, 16
     POP_REGS
+    add rsp, 16
     iretq
 %endmacro
 
 %macro ISR_ERR 1
 isr%1:
-    PUSH_REGS
     push %1
+    PUSH_REGS
     mov rdi, rsp
     call exception_dispatch
-    add rsp, 8
     POP_REGS
+    add rsp, 16
+    iretq
+%endmacro
+
+%macro IRQ 1
+isr%1:
+    push 0
+    push %1
+    PUSH_REGS
+    mov rdi, rsp
+    call irq_dispatch
+    POP_REGS
+    add rsp, 16
     iretq
 %endmacro
 
@@ -79,18 +91,6 @@ isr%1:
     %endif
     %assign i i+1
 %endrep
-
-%macro IRQ 1
-isr%1:
-    PUSH_REGS
-    push 0
-    push %1
-    mov rdi, rsp
-    call irq_dispatch
-    add rsp, 16
-    POP_REGS
-    iretq
-%endmacro
 
 %assign i 32
 %rep 16

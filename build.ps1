@@ -137,7 +137,8 @@ $objs = @(
     @{ Src = "$INP_DIR\ps2_mouse.cpp";     Out = "$BUILD_DIR\ps2_mouse.o";    Type = "cpp" },
     @{ Src = "$STO_DIR\ahci\ahci.cpp";     Out = "$BUILD_DIR\ahci.o";         Type = "cpp" },
 
-    @{ Src = "$GFX_DIR\graphics.cpp";      Out = "$BUILD_DIR\graphics.o";     Type = "cpp" }
+    @{ Src = "$GFX_DIR\graphics.cpp";      Out = "$BUILD_DIR\graphics.o";     Type = "cpp" },
+    @{ Src = "$GFX_DIR\wm.cpp";            Out = "$BUILD_DIR\wm.o";           Type = "cpp" }
 )
 
 $objPaths = @()

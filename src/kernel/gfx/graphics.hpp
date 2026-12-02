@@ -34,6 +34,7 @@ namespace gfx {
     bool init(const FramebufferInfo* boot_fb);
     bool enable_double_buffer(bool enable);
     void present();
+    void present_rect(Rect r);
 
     // info
     uint32 width();
@@ -54,6 +55,9 @@ namespace gfx {
     void draw_text(int32 x, int32 y, const char* s, Color fg);
     void draw_text_bg(int32 x, int32 y, const char* s, Color fg, Color bg);
 
+    // Cursor
+    void draw_cursor(int32 x, int32 y);
+
     // UI
     struct Window {
         Rect bounds;
@@ -67,6 +71,7 @@ namespace gfx {
 
     void ui_begin(); // clears internal window list
     int ui_add_window(const Window& w); // returns handle/index
+    bool ui_update_mouse(int32 mx, int32 my, bool left_down);
     void ui_draw(); // draws windows + info bar
     void ui_set_status(const char* left, const char* right);
 }

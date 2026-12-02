@@ -20,6 +20,7 @@
 #include <drivers/input/ps2_register.hpp>
 #include <drivers/storage/ahci/ahci_register.hpp>
 #include <gfx/graphics.hpp>
+#include <gfx/wm.hpp>
 
 #define FB_INFO_PHYS 0x0008F000
 
@@ -98,19 +99,52 @@ extern "C" void kernel_main() {
     kdm::kdm_bind_all();
     kputs("CPOSKRNL: KDM device/driver bind complete.");
 
-    // 7. Graphics
-    if (!gfx::init((gfx::FramebufferInfo*)&bootinfo->fb)) {
+    // 7. Graphics & Window Manager
+    if (!gfx::init((gfx::FramebufferInfo*)FB_INFO_PHYS)) {
         kputs("CPOS_GFX: Initialization failed!");
         while (1) asm volatile("hlt");
     }
+    gfx::enable_double_buffer(true);
 
-    gfx::ui_draw();
+    wm::init();
+
+    wm::add_window({
+        { 100, 90, 420, 240 },
+        "Welcome to ComputiOS",
+        gfx::Color::rgb(28, 32, 42),
+        true,
+        [](const gfx::Rect& c) {
+            gfx::draw_text(c.x + 12, c.y + 12, "ComputiOS 1.00.0 (64-bit)", gfx::Color::rgb(130, 190, 255));
+            gfx::draw_text(c.x + 12, c.y + 36, "Drag this titlebar with the mouse!", gfx::Color::rgb(220, 225, 235));
+            gfx::draw_text(c.x + 12, c.y + 58, "Click [x] to close a window.", gfx::Color::rgb(170, 175, 190));
+        }
+    });
+
+    wm::add_window({
+        { 460, 180, 360, 200 },
+        "System Info",
+        gfx::Color::rgb(24, 28, 36),
+        true,
+        [](const gfx::Rect& c) {
+            gfx::draw_text(c.x + 12, c.y + 12, "CPU: 64-bit Processor", gfx::Color::rgb(220, 225, 235));
+            gfx::draw_text(c.x + 12, c.y + 32, "System Volume: 1:/", gfx::Color::rgb(220, 225, 235));
+            gfx::draw_text(c.x + 12, c.y + 52, "Version: 1.00.0", gfx::Color::rgb(220, 225, 235));
+        }
+    });
+
+    wm::render();
     gfx::present();
 
-    // 8. Interrupts ON
+    // 8. Interrupts on
     asm volatile("sti");
     kputs("CPOSKRNL: Ready.");
 
-    // 9. Idle
-    for (;;) asm volatile("hlt");
+    // 9. Main UI Event Loop
+    for (;;) {
+        if (wm::update()) {
+            wm::render();
+            gfx::present();
+        }
+        asm volatile("hlt");
+    }
 }

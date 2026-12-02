@@ -19,15 +19,9 @@ struct IdtDescriptor {
 struct InterruptFrame {
     uint64 r15, r14, r13, r12, r11, r10, r9, r8;
     uint64 rdi, rsi, rbp, rbx, rdx, rcx, rax;
-
     uint64 vector;
     uint64 error;
-
-    uint64 rip;
-    uint64 cs;
-    uint64 rflags;
-    uint64 rsp;
-    uint64 ss;
+    uint64 rip, cs, rflags, rsp, ss;
 };
 
 void idt_init();

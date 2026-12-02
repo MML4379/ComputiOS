@@ -10,10 +10,7 @@ static bool match_ps2_controller(const kdm::Device* d) {
 }
 
 static bool ps2_probe(kdm::Device*) {
-    // Safe to call multiple times
     ps2::init_controller();
-    // If you also want mouse enabled early, do it here too:
-    // ps2::enable_mouse();
     return true;
 }
 
@@ -135,6 +132,10 @@ namespace ps2 {
     }
 
     void init_controller() {
+        static bool initialized = false;
+        if (initialized) return;
+        initialized = true;
+
         // disable both ports while configuring
         write_cmd(CMD_DISABLE_KB);
         write_cmd(CMD_DISABLE_MOUSE);
@@ -152,9 +153,9 @@ namespace ps2 {
             return;
         }
 
-        // Enable IRQs for kb and mouse, disable translation
+        // Enable IRQs for kb and mouse, enable both clocks, disable translation
         cfg |= (CFG_KB_IRQ | CFG_AUX_IRQ);
-        cfg &= ~CFG_TRANSLATE;
+        cfg &= ~((1 << 4) | (1 << 5) | CFG_TRANSLATE);
 
         // Write config
         if (!write_cmd(CMD_WRITE_CFG)) {
@@ -170,11 +171,13 @@ namespace ps2 {
         write_cmd(CMD_ENABLE_KB);
         write_cmd(CMD_ENABLE_MOUSE);
 
-        // Enable mouse device streaming
-        // 0xF6 = set defaults, 0xF4 = enable data reporting
+        // Enable mouse device streaming: 0xF6 = defaults, 0xF4 = enable reporting
         (void)mouse_write(0xF6); (void)expect_ack();
         (void)mouse_write(0xF4); (void)expect_ack();
-    
+
+        // Drain any leftover bytes so edge-triggered IRQs can fire
+        drain_output();
+
         kputs("PS2: Controller initialized");
     }
 
@@ -187,10 +190,8 @@ namespace ps2 {
 
         // Route based on AUX bit primarily
         if (st & ST_AUX_DATA) {
-            // mouse
             mouse_ring.push(data);
         } else {
-            // keyboard
             kb_ring.push(data);
         }
 

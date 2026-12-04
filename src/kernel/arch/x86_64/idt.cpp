@@ -6,7 +6,7 @@ extern "C" void idt_flush(uint64);
 extern "C" void *isr_stub_table[];
 
 extern "C" void exception_dispatch(InterruptFrame* frame);
-extern "C" void irq_dispatch(InterruptFrame* frame);
+extern "C" uint64 irq_dispatch(InterruptFrame* frame);
 
 static IdtEntry idt[256];
 static IdtDescriptor idt_desc;

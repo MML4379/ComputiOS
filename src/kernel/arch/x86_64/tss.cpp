@@ -15,3 +15,7 @@ void tss_init() {
     tss.ist1 = (uint64)ist_df_stack_top;
     tss.io_map = sizeof(TSS);
 }
+
+void tss_set_rsp0(uint64 rsp0) {
+    tss.rsp0 = rsp0;
+}

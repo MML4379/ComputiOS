@@ -27,3 +27,4 @@ extern TSS tss;
 
 void tss_init();
 extern "C" void tss_flush();
+void tss_set_rsp0(uint64 rsp0);

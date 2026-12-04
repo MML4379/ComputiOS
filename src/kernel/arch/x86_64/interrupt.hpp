@@ -20,4 +20,4 @@ inline PageFaultInfo decode_pf(uint64 err) {
 }
 
 extern "C" void exception_dispatch(InterruptFrame* frame);
-extern "C" void irq_dispatch(InterruptFrame* frame);
+extern "C" uint64 irq_dispatch(InterruptFrame* frame);

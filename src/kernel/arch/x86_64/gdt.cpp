@@ -45,13 +45,13 @@ void gdt_init() {
     set_entry(1, 0, 0, 0x9A, 0x20); // 0x08: kernel code (64-bit)
     set_entry(2, 0, 0, 0x92, 0x00); // 0x10: kernel data
 
-    set_entry(3, 0, 0, 0xFA, 0x20); // 0x18: user code (note: swap 3 & 4 if using sysretq!)
-    set_entry(4, 0, 0, 0xF2, 0x00); // 0x20: user data
+    set_entry(3, 0, 0, 0xF2, 0x00); // 0x18: user data (Ring 3)
+    set_entry(4, 0, 0, 0xFA, 0x20); // 0x20: user code (Ring 3, 64-bit)
 
     uint64 base  = (uint64)&tss;
     uint32 limit = sizeof(TSS) - 1;
 
-    // 0x28: 64-bit Available TSS (16 bytes across entries 5 and 6)
+    // 0x28: 64-bit Available TSS
     set_entry(5, (uint32)(base & 0xFFFFFFFF), limit, 0x89, 0x00);
 
     TSSHighEntry* tss_high = reinterpret_cast<TSSHighEntry*>(&gdt[6]);

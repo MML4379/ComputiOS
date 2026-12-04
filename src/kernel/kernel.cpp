@@ -21,6 +21,8 @@
 #include <drivers/storage/ahci/ahci_register.hpp>
 #include <gfx/graphics.hpp>
 #include <gfx/wm.hpp>
+#include <libk/memory.hpp>
+#include <proc/scheduler.hpp>
 
 #define FB_INFO_PHYS 0x0008F000
 
@@ -30,6 +32,9 @@ extern "C" {
     void ps2_mouse_register();
     void syscall_init();
     void tss_flush();
+
+    extern const uint8 user_test_app_start[];
+    extern const uint8 user_test_app_end[];
 }
 
 struct BootFramebuffer {
@@ -48,6 +53,8 @@ struct BootInfo {
 };
 
 BootInfo* bootinfo = (BootInfo*)FB_INFO_PHYS;
+
+extern "C" void enter_usermode(uint64 rip, uint64 rsp);
 
 extern "C" void kernel_main() {
     // 1. CPU state
@@ -74,8 +81,14 @@ extern "C" void kernel_main() {
     // 5. Syscalls
     syscall_init();
     kputs("CPOSKRNL: Syscall interface initialized.");
+    
+    // 6. Scheduler Init
+    scheduler::init();
+    size_t test_app_size = (size_t)(user_test_app_end - user_test_app_start);
+    int pid = scheduler::create_user_process(user_test_app_start, test_app_size);
+    kprintf("CPOSKRNL: Scheduler Initialized (spawned test_app PID %d).\n", pid);
 
-    // 6. Driver model
+    // 7. Driver model
     kdm::kdm_init();
     kputs("CPOSKRNL: KDM initialized.");
 
@@ -99,7 +112,7 @@ extern "C" void kernel_main() {
     kdm::kdm_bind_all();
     kputs("CPOSKRNL: KDM device/driver bind complete.");
 
-    // 7. Graphics & Window Manager
+    // 8. Graphics & Window Manager
     if (!gfx::init((gfx::FramebufferInfo*)FB_INFO_PHYS)) {
         kputs("CPOS_GFX: Initialization failed!");
         while (1) asm volatile("hlt");
@@ -135,11 +148,11 @@ extern "C" void kernel_main() {
     wm::render();
     gfx::present();
 
-    // 8. Interrupts on
+    // 9. Interrupts on
     asm volatile("sti");
     kputs("CPOSKRNL: Ready.");
 
-    // 9. Main UI Event Loop
+    // 10. Main UI Event Loop
     for (;;) {
         if (wm::update()) {
             wm::render();

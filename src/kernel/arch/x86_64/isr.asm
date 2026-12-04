@@ -77,6 +77,7 @@ isr%1:
     PUSH_REGS
     mov rdi, rsp
     call irq_dispatch
+    mov rsp, rax ; switch kernel stack if scheduler picked a new task
     POP_REGS
     add rsp, 16
     iretq

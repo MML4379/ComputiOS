@@ -1,11 +1,23 @@
+bits 64
+default rel
+
 global syscall_entry
 extern syscall_dispatch
+extern kernel_stack_top
+extern g_current_kstack
+
+section .bss
+user_rsp_save: resq 1
 
 section .text
-bits 64
 
 syscall_entry:
-    swapgs
+    mov [user_rsp_save], rsp
+    mov rsp, [g_current_kstack]
+
+    push qword [user_rsp_save]
+    push rcx
+    push r11
 
     push rbp
     push rbx
@@ -14,14 +26,16 @@ syscall_entry:
     push r14
     push r15
 
-    mov rdi, rax ; syscall number
-    mov rsi, rbx ; arg1
-    mov rdx, rcx ; arg2
-    mov rcx, rdx ; arg3
-    mov r8, r8 ; arg4
-    mov r9, r9 ; arg5
+    mov r9,  r8  
+    mov r8,  r10 
+    mov rcx, rdx  
+    mov rdx, rsi  
+    mov rsi, rdi  
+    mov rdi, rax  
 
+    sub rsp, 8
     call syscall_dispatch
+    add rsp, 8
 
     pop r15
     pop r14
@@ -30,5 +44,8 @@ syscall_entry:
     pop rbx
     pop rbp
 
-    swapgs
+    pop r11
+    pop rcx
+    pop rsp
+
     o64 sysret

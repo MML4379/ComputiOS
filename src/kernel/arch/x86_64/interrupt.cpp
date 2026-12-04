@@ -6,6 +6,7 @@
 #include <mm/mm.hpp>
 #include <mm/vmm.hpp>
 #include <mm/memory_manager.hpp>
+#include <proc/scheduler.hpp>
 
 extern "C" void exception_dispatch(InterruptFrame* frame) {
     if (frame->vector == 14) {
@@ -32,22 +33,28 @@ extern "C" void exception_dispatch(InterruptFrame* frame) {
         kprintf("  err : %x", frame->error);
         kprintf("  rip : %x", frame->rip);
 
-        // Do NOT halt yet
-        return;
+        // nevermind, halt the system. 
+        // This function spammed when just returning, so halt the system. Not like you can recover from a page fault.
+        for (;;) asm volatile("cli; hlt");
     }
 
     kprintf("EXCEPTION vec=%d err=%x rip=%x", frame->vector, frame->error, frame->rip);
     panic("Unhandled exception");
 }
 
-extern "C" void irq_dispatch(InterruptFrame* f) {
+extern "C" uint64 irq_dispatch(InterruptFrame* f) {
     uint8 irq = f->vector - 32;
 
-    if (irq == 0) {
-        // timer
-    } else if (irq == 1 || irq == 12) {
+    if (irq == 1 || irq == 12) {
         ps2::on_irq(irq);
     }
 
+    // send EOI before switching tasks so the PIC keeps firing IRQ 0
     pic_send_eoi(irq);
+
+    if (irq == 0) {
+        return scheduler::schedule(f);
+    }
+
+    return (uint64)f;
 }

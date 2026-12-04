@@ -5,17 +5,11 @@
 
 static const uint64 PAGE_SIZE = 4096;
 
-// extract indices for the 4-level page table hierarchy
 static inline uint64 pml4_index(uint64 addr) { return (addr >> 39) & 0x1FF; }
 static inline uint64 pdpt_index(uint64 addr) { return (addr >> 30) & 0x1FF; }
 static inline uint64 pd_index(uint64 addr) { return (addr >> 21) & 0x1FF; }
 static inline uint64 pt_index(uint64 addr) { return (addr >> 12) & 0x1FF; }
 
-// Convert a physical address to a virtual pointer. The bootloader sets up an
-// identity-mapping for the very low region (first few MiB). During early
-// initialization we rely on identity mapping for physical addresses in that
-// range. Later the kernel should set up a proper higher-half direct map and
-// update this helper accordingly.
 static inline uint64* phys_to_virt(uint64 phys) { return (uint64*)phys; }
 
 constexpr uint64 MMIO_BASE = 0xFFFF'8000'0000'0000;
@@ -56,25 +50,25 @@ namespace vmm {
         kprintf("CPOS_VMM: CR3=%x\n", cr3);
     }
 
-    static uint64* ensure_table(uint64* parent, uint64 index, bool& created) {
+    static uint64* ensure_table(uint64* parent, uint64 index, bool user, bool& created) {
         uint64 entry = parent[index];
         created = false;
 
         if (entry & PAGE_PRESENT) {
-            // existing table
+            if (user && !(entry & PAGE_USER)) {
+                parent[index] = entry | PAGE_USER;
+            }
             uint64 phys = entry & ~0xFFFULL;
             return phys_to_virt(phys);
         }
 
-        // need to allocate a new table
         uint64 frame = pmm::alloc_frame();
-        if (frame == 0) return nullptr; // allocation failed
+        if (frame == 0) return nullptr;
 
-        // zero the new page table
         memset(phys_to_virt(frame), 0, PAGE_SIZE);
 
-        // mark present and writable
-        parent[index] = frame | PAGE_PRESENT | PAGE_RW;
+        uint64 pflags = PAGE_PRESENT | PAGE_RW | (user ? PAGE_USER : 0);
+        parent[index] = frame | pflags;
         created = true;
 
         return phys_to_virt(frame);
@@ -87,25 +81,24 @@ namespace vmm {
         }
 
         uint64* pml4 = get_pml4();
-        
+        bool user = (flags & PAGE_USER) != 0;
+
         bool created = false;
-        uint64* pdpt = ensure_table(pml4, pml4_index(virt), created);
+        uint64* pdpt = ensure_table(pml4, pml4_index(virt), user, created);
         if (!pdpt) return false;
 
-        uint64* pd = ensure_table(pdpt, pdpt_index(virt), created);
+        uint64* pd = ensure_table(pdpt, pdpt_index(virt), user, created);
         if (!pd) return false;
 
-        uint64* pt = ensure_table(pd, pd_index(virt), created);
+        uint64* pt = ensure_table(pd, pd_index(virt), user, created);
         if (!pt) return false;
 
         uint64 idx = pt_index(virt);
-
         if (pt[idx] & PAGE_PRESENT) {
             kprintf("CPOS_VMM: map_page: virtual address %x is already mapped!\n", virt);
             return false;
         }
 
-        // Leaf entry: physical frame + flags + PRESENT
         uint64 entry_flags = flags | PAGE_PRESENT;
         pt[idx] = (phys & ~0xFFFULL) | (entry_flags & 0xFFFULL);
 
@@ -198,7 +191,6 @@ namespace vmm {
 
         if (!success) return 0;
 
-        // Return the start of the mapped virtual address range.
         return virt_start;
     }
 
@@ -214,4 +206,50 @@ namespace vmm {
 
         return (void)0;
     }
-} // namespace vmm
+
+    uint64 create_address_space() {
+        uint64 new_pml4_phys = pmm::alloc_frame();
+        if (!new_pml4_phys) return 0;
+
+        uint64* new_pml4 = phys_to_virt(new_pml4_phys);
+        uint64* cur_pml4 = get_pml4();
+
+        // Pre-allocate the shared PDPT for kernel heap & LFB so future demand-paged kmallocs and MMIO maps stay synced across all processes
+        bool created = false;
+        if (!ensure_table(cur_pml4, 256, false, created)) return 0;
+
+        memset(new_pml4, 0, PAGE_SIZE);
+
+        new_pml4[0] = cur_pml4[0];
+        for (int i = 256; i < 512; i++) {
+            new_pml4[i] = cur_pml4[i];
+        }
+
+        return new_pml4_phys;
+    }
+
+    bool map_page_in(uint64 pml4_phys, uint64 virt, uint64 phys, uint64 flags) {
+        if ((virt & 0xFFF) != 0 || (phys & 0xFFF) != 0) return false;
+
+        uint64* pml4 = phys_to_virt(pml4_phys & ~0xFFFULL);
+        bool user = (flags & PAGE_USER) != 0;
+        bool created = false;
+
+        uint64* pdpt = ensure_table(pml4, pml4_index(virt), user, created);
+        if (!pdpt) return false;
+
+        uint64* pd = ensure_table(pdpt, pdpt_index(virt), user, created);
+        if (!pd) return false;
+
+        uint64* pt = ensure_table(pd, pd_index(virt), user, created);
+        if (!pt) return false;
+
+        uint64 idx = pt_index(virt);
+        pt[idx] = (phys & ~0xFFFULL) | ((flags | PAGE_PRESENT) & 0xFFFULL);
+
+        if ((get_cr3() & ~0xFFFULL) == (pml4_phys & ~0xFFFULL)) {
+            invlpg(virt);
+        }
+        return true;
+    }
+}

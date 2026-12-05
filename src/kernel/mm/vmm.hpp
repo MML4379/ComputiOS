@@ -28,5 +28,6 @@ namespace vmm {
     void unmap_mmio(uint64 virt, size_t size);
 
     uint64 create_address_space();
+    void destroy_address_space(uint64 pml4_phys);
     bool map_page_in(uint64 pml4_phys, uint64 virt, uint64 phys, uint64 flags);
 }

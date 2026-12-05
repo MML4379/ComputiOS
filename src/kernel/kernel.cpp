@@ -19,10 +19,14 @@
 #include <drivers/input/ps2.hpp>
 #include <drivers/input/ps2_register.hpp>
 #include <drivers/storage/ahci/ahci_register.hpp>
+#include <drivers/storage/ahci/ahci.hpp>
 #include <gfx/graphics.hpp>
 #include <gfx/wm.hpp>
 #include <libk/memory.hpp>
 #include <proc/scheduler.hpp>
+#include <fs/vfs.hpp>
+#include <fs/cpfs.hpp>
+#include <proc/elf.hpp>
 
 #define FB_INFO_PHYS 0x0008F000
 
@@ -32,9 +36,6 @@ extern "C" {
     void ps2_mouse_register();
     void syscall_init();
     void tss_flush();
-
-    extern const uint8 user_test_app_start[];
-    extern const uint8 user_test_app_end[];
 }
 
 struct BootFramebuffer {
@@ -84,9 +85,7 @@ extern "C" void kernel_main() {
     
     // 6. Scheduler Init
     scheduler::init();
-    size_t test_app_size = (size_t)(user_test_app_end - user_test_app_start);
-    int pid = scheduler::create_user_process(user_test_app_start, test_app_size);
-    kprintf("CPOSKRNL: Scheduler Initialized (spawned test_app PID %d).\n", pid);
+    kputs("CPOSKRNL: Scheduler Initialized.");
 
     // 7. Driver model
     kdm::kdm_init();
@@ -111,6 +110,31 @@ extern "C" void kernel_main() {
 
     kdm::kdm_bind_all();
     kputs("CPOSKRNL: KDM device/driver bind complete.");
+
+    uint8 sector0[512] = {};
+    if (ahci::read_sectors(0, 0, 1, sector0)) {
+        kprintf("AHCI LBA0 read OK! sig=%x %x first4=%x %x %x %x\n",
+                sector0[510], sector0[511],
+                sector0[0], sector0[1], sector0[2], sector0[3]);
+    } else {
+        kputs("AHCI LBA0 read FAILED!");
+    }
+
+    vfs::init();
+    if (cpfs::mount(0, 2048, "1:/")) {
+        const char* msg = "CPFS WAL commit OK!";
+        if (vfs::write_file("1:/etc/boot.txt", msg, 19)) {
+            char readback[32] = {};
+            size_t got = 0;
+            if (vfs::read_file("1:/etc/boot.txt", readback, sizeof(readback) - 1, &got)) {
+                kprintf("VFS: readback '1:/etc/boot.txt' (%u bytes): %s\n", (uint32)got, readback);
+            }
+        } else {
+            kputs("VFS: write_file failed!");
+        }
+
+        elf::spawn("1:/bin/test_app.elf");
+    }
 
     // 8. Graphics & Window Manager
     if (!gfx::init((gfx::FramebufferInfo*)FB_INFO_PHYS)) {
@@ -152,12 +176,13 @@ extern "C" void kernel_main() {
     asm volatile("sti");
     kputs("CPOSKRNL: Ready.");
 
-    // 10. Main UI Event Loop
+    // 10. Main Event Loop
     for (;;) {
         if (wm::update()) {
             wm::render();
             gfx::present();
         }
+        scheduler::reap();
         asm volatile("hlt");
     }
 }

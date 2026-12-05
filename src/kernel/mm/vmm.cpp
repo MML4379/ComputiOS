@@ -228,6 +228,49 @@ namespace vmm {
         return new_pml4_phys;
     }
 
+    void destroy_address_space(uint64 pml4_phys) {
+        pml4_phys &= ~0xFFFULL;
+        if (!pml4_phys) return;
+
+        if ((get_cr3() & ~0xFFFULL) == pml4_phys) {
+            kputs("CPOS_VMM: refused to destroy active CR3!");
+            return;
+        }
+
+        uint64* pml4 = phys_to_virt(pml4_phys);
+
+        // Only walk user-private PML4 slots [1..255].
+        // Slot 0 (identity map) and slots 256..511 (kernel/heap/MMIO) are shared.
+        for (int l4 = 1; l4 < 256; l4++) {
+            if (!(pml4[l4] & PAGE_PRESENT)) continue;
+            uint64 pdpt_phys = pml4[l4] & ~0xFFFULL;
+            uint64* pdpt = phys_to_virt(pdpt_phys);
+
+            for (int l3 = 0; l3 < 512; l3++) {
+                if (!(pdpt[l3] & PAGE_PRESENT) || (pdpt[l3] & PAGE_HUGE)) continue;
+                uint64 pd_phys = pdpt[l3] & ~0xFFFULL;
+                uint64* pd = phys_to_virt(pd_phys);
+
+                for (int l2 = 0; l2 < 512; l2++) {
+                    if (!(pd[l2] & PAGE_PRESENT) || (pd[l2] & PAGE_HUGE)) continue;
+                    uint64 pt_phys = pd[l2] & ~0xFFFULL;
+                    uint64* pt = phys_to_virt(pt_phys);
+
+                    for (int l1 = 0; l1 < 512; l1++) {
+                        if (!(pt[l1] & PAGE_PRESENT)) continue;
+                        pmm::free_frame(pt[l1] & ~0xFFFULL);
+                    }
+                    pmm::free_frame(pt_phys);
+                }
+                pmm::free_frame(pd_phys);
+            }
+            pmm::free_frame(pdpt_phys);
+            pml4[l4] = 0;
+        }
+
+        pmm::free_frame(pml4_phys);
+    }
+
     bool map_page_in(uint64 pml4_phys, uint64 virt, uint64 phys, uint64 flags) {
         if ((virt & 0xFFF) != 0 || (phys & 0xFFF) != 0) return false;
 

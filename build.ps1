@@ -24,6 +24,7 @@ $GFX_DIR = "$KERNEL_DIR\gfx"
 $IPC_DIR = "$KERNEL_DIR\ipc"
 $STO_DIR = "$DRV_DIR\storage"
 $PROC_DIR = "$KERNEL_DIR\proc"
+$FS_DIR = "$KERNEL_DIR\fs"
 
 if ($Clean) {
     if (Test-Path $BUILD_DIR) {
@@ -117,10 +118,11 @@ $objs = @(
     @{ Src = "$ARCH_DIR\syscall_init.cpp"; Out = "$BUILD_DIR\syscall_init.o"; Type = "cpp" },
 
     @{ Src = "$IPC_DIR\syscall.cpp"; Out = "$BUILD_DIR\syscall.o"; Type = "cpp" },
-    @{ Src = "$IPC_DIR\sys_write.cpp"; Out = "$BUILD_DIR\sys_write.o"; Type = "cpp" },
+    @{ Src = "$IPC_DIR\sys_fs.cpp"; Out = "$BUILD_DIR\sys_fs.o"; Type = "cpp" },
+    @{ Src = "$IPC_DIR\sys_proc.cpp"; Out = "$BUILD_DIR\sys_proc.o"; Type = "cpp" },
     @{ Src = "$IPC_DIR\sys_exit.cpp"; Out = "$BUILD_DIR\sys_exit.o"; Type = "cpp" },
     @{ Src = "$PROC_DIR\scheduler.cpp"; Out = "$BUILD_DIR\scheduler.o"; Type = "cpp" },
-    @{ Src = "$KERNEL_DIR\proc\user_blobs.asm"; Out = "$BUILD_DIR\user_blobs.o"; Type = "asm" },
+    @{ Src = "$PROC_DIR\elf.cpp"; Out = "$BUILD_DIR\elf.o"; Type = "cpp" },
 
     @{ Src = "$KERNEL_DIR\kernel.cpp"; Out = "$BUILD_DIR\kernel.o"; Type = "cpp" },
     @{ Src = "$KERNEL_DIR\panic.cpp"; Out = "$BUILD_DIR\panic.o"; Type = "cpp" },
@@ -141,9 +143,78 @@ $objs = @(
     @{ Src = "$INP_DIR\ps2_mouse.cpp"; Out = "$BUILD_DIR\ps2_mouse.o"; Type = "cpp" },
     @{ Src = "$STO_DIR\ahci\ahci.cpp"; Out = "$BUILD_DIR\ahci.o"; Type = "cpp" },
 
+    @{ Src = "$FS_DIR\vfs.cpp";  Out = "$BUILD_DIR\vfs.o";  Type = "cpp" },
+    @{ Src = "$FS_DIR\cpfs.cpp"; Out = "$BUILD_DIR\cpfs.o"; Type = "cpp" },
+
     @{ Src = "$GFX_DIR\graphics.cpp"; Out = "$BUILD_DIR\graphics.o"; Type = "cpp" },
     @{ Src = "$GFX_DIR\wm.cpp"; Out = "$BUILD_DIR\wm.o"; Type = "cpp" }
 )
+
+function Write-CpfsVolume {
+    param(
+        [System.IO.FileStream]$Stream,
+        [long]$StartLba,
+        [long]$TotalBlocks,
+        [hashtable]$Files # @{ "bin/test_app.elf" = "build\user\test_app.elf" }
+    )
+
+    $blockSize     = 4096
+    $volByteOffset = $StartLba * 512
+    $journalStart  = [uint64]1
+    $journalBlocks = [uint64]64
+    $tableStart    = [uint64]65
+    $tableBlocks   = [uint64]8
+    $dataStart     = [uint64]73
+
+    $tableBuf = New-Object byte[] ($tableBlocks * $blockSize)
+    $nextDataBlock = $dataStart
+    $entryIdx = 0
+
+    foreach ($kv in $Files.GetEnumerator()) {
+        $relPath = $kv.Key
+        $srcFile = $kv.Value
+        [byte[]]$fileBytes = [System.IO.File]::ReadAllBytes($srcFile)
+
+        # Write file data at $nextDataBlock
+        $Stream.Position = $volByteOffset + ($nextDataBlock * $blockSize)
+        $Stream.Write($fileBytes, 0, $fileBytes.Length)
+
+        # Populate 128-byte CpfsEntry
+        $off = $entryIdx * 128
+        $pathBytes = [System.Text.Encoding]::ASCII.GetBytes($relPath)
+        [Array]::Copy($pathBytes, 0, $tableBuf, $off, [Math]::Min($pathBytes.Length, 95))
+        [Array]::Copy([BitConverter]::GetBytes([uint64]$nextDataBlock),    0, $tableBuf, $off + 96,  8)
+        [Array]::Copy([BitConverter]::GetBytes([uint64]$fileBytes.Length), 0, $tableBuf, $off + 104, 8)
+        [Array]::Copy([BitConverter]::GetBytes([uint32]1),                 0, $tableBuf, $off + 112, 4)
+
+        $blocksUsed = [uint64][Math]::Ceiling([Math]::Max(1, $fileBytes.Length) / $blockSize)
+        $nextDataBlock += $blocksUsed
+        $entryIdx++
+    }
+
+    # Write File Entry Table
+    $Stream.Position = $volByteOffset + ($tableStart * $blockSize)
+    $Stream.Write($tableBuf, 0, $tableBuf.Length)
+
+    # Write Superblock (Block 0)
+    $sb = New-Object byte[] $blockSize
+    $magic = [System.Text.Encoding]::ASCII.GetBytes("CPFS0001")
+    [Array]::Copy($magic, 0, $sb, 0, 8)
+    [Array]::Copy([BitConverter]::GetBytes([uint32]1),             0, $sb, 8,  4) # version
+    [Array]::Copy([BitConverter]::GetBytes([uint32]$blockSize),    0, $sb, 12, 4) # block_size
+    [Array]::Copy([BitConverter]::GetBytes([uint64]$TotalBlocks),  0, $sb, 16, 8)
+    [Array]::Copy([BitConverter]::GetBytes($journalStart),         0, $sb, 24, 8)
+    [Array]::Copy([BitConverter]::GetBytes($journalBlocks),        0, $sb, 32, 8)
+    [Array]::Copy([BitConverter]::GetBytes([uint64]0),             0, $sb, 40, 8) # journal_seq
+    [Array]::Copy([BitConverter]::GetBytes($tableStart),           0, $sb, 48, 8)
+    [Array]::Copy([BitConverter]::GetBytes($tableBlocks),          0, $sb, 56, 8)
+    [Array]::Copy([BitConverter]::GetBytes($dataStart),            0, $sb, 64, 8)
+    [Array]::Copy([BitConverter]::GetBytes([uint32]$entryIdx),     0, $sb, 72, 4)
+    [Array]::Copy([BitConverter]::GetBytes([uint32]0),             0, $sb, 76, 4) # flags (clean)
+
+    $Stream.Position = $volByteOffset
+    $Stream.Write($sb, 0, $sb.Length)
+}
 
 # --- Build Userspace Runtime & Apps ---
 $USER_DIR   = "$SRC_DIR\user"
@@ -153,7 +224,8 @@ New-Item -ItemType Directory -Force -Path $USER_BUILD | Out-Null
 $USER_CXXFLAGS = @(
     "-target", "x86_64-unknown-none-elf",
     "-ffreestanding", "-fno-exceptions", "-fno-rtti",
-    "-mno-red-zone", "-fPIE", "-O2", "-Wall", "-Wextra",
+    "-mno-red-zone", "-mno-mmx", "-mno-sse", "-mno-sse2",
+    "-mno-avx", "-mno-avx2", "-fPIE", "-O2", "-Wall", "-Wextra",
     "-I$USER_DIR\include"
 )
 
@@ -179,7 +251,6 @@ foreach ($app in $user_apps) {
     & ld.lld -T "$USER_DIR\user.ld" -o $app_elf @user_lib_objs $app_obj
     if ($LASTEXITCODE -ne 0) { exit 1 }
 
-    & llvm-objcopy -O binary $app_elf $app_bin
     if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
@@ -210,6 +281,9 @@ try {
     Write-BytesAtSector $fs "$BUILD_DIR\stage1.bin" 0
     Write-BytesAtSector $fs "$BUILD_DIR\stage2.bin" 1
     Write-BytesAtSector $fs "$BUILD_DIR\kernel.bin" 33
+    Write-CpfsVolume -Stream $fs -StartLba 2048 -TotalBlocks 130816 -Files @{
+        "bin/test_app.elf" = "$USER_BUILD\test_app.elf"
+    }
 } finally {
     $fs.Dispose()
 }

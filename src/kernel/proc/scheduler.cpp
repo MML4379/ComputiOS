@@ -100,6 +100,46 @@ namespace scheduler {
         return slot;
     }
 
+    int spawn_address_space(uint64 cr3, uint64 entry_rip, uint64 user_rsp) {
+        if (!cr3 || !entry_rip || !user_rsp) return -1;
+
+        reap();
+
+        int slot = -1;
+        for (int i = 1; i < MAX_PROCS; i++) {
+            if (g_procs[i].state == State::UNUSED) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) return -1;
+
+        uint8* kstack = (uint8*)kmalloc(KSTACK_SIZE);
+        if (!kstack) return -1;
+
+        uint64 ktop = ((uint64)(kstack + KSTACK_SIZE)) & ~0xFull;
+
+        InterruptFrame* f = (InterruptFrame*)(ktop - sizeof(InterruptFrame));
+        memset(f, 0, sizeof(InterruptFrame));
+        f->rip = entry_rip;
+        f->cs = 0x23;
+        f->rflags = 0x202;
+        f->rsp = user_rsp;
+        f->ss = 0x1B;
+
+        Process& p = g_procs[slot];
+        p = {};
+        p.pid = (uint32)slot;
+        p.parent_pid = g_procs[g_current].pid;
+        p.state = State::READY;
+        p.cr3 = cr3;
+        p.kernel_stack_base = (uint64)kstack;
+        p.kernel_stack_top = ktop;
+        p.saved_rsp = (uint64)f;
+
+        return slot;
+    }
+
     uint64 schedule(InterruptFrame* frame) {
         if (!g_ready) return (uint64)frame;
 
@@ -139,11 +179,90 @@ namespace scheduler {
         return np.saved_rsp;
     }
 
-    void exit_current() {
+    static void cleanup_process(Process& p) {
+        if (p.cr3) {
+            vmm::destroy_address_space(p.cr3);
+            p.cr3 = 0;
+        }
+        if (p.kernel_stack_base) {
+            kfree((void*)p.kernel_stack_base);
+            p.kernel_stack_base = 0;
+            p.kernel_stack_top  = 0;
+        }
+        for (int i = 0; i < MAX_FDS; i++) {
+            p.fds[i] = {};
+        }
+    }
+
+    void reap() {
+        for (int i = 1; i < MAX_PROCS; i++) {
+            if (i == g_current) continue;
+            Process& p = g_procs[i];
+
+            if (p.state == State::DEAD) {
+                uint64 before = pmm::free_frames();
+                cleanup_process(p);
+                uint64 reclaimed = pmm::free_frames() - before;
+                kprintf("SCHEDULER: reaped PID %u (exit=%d, freed %u frames)\n",
+                        p.pid, (int)p.exit_code, (uint32)reclaimed);
+                p = {};
+                p.state = State::UNUSED;
+            }
+        }
+    }
+
+    Process* current() {
+        return &g_procs[g_current];
+    }
+
+    void exit_current(int64 status) {
         if (g_current == 0) return;
-        g_procs[g_current].state = State::DEAD;
-        // Re-enable interrupts and wait for next IRQ 0 to switch away
+
+        Process& cur = g_procs[g_current];
+        cur.exit_code = status;
+
+        // Reparent any children of this process to PID 0
+        for (int i = 1; i < MAX_PROCS; i++) {
+            if (g_procs[i].state != State::UNUSED && g_procs[i].parent_pid == cur.pid) {
+                g_procs[i].parent_pid = 0;
+                if (g_procs[i].state == State::ZOMBIE) {
+                    g_procs[i].state = State::DEAD;
+                }
+            }
+        }
+
+        // Keep as ZOMBIE only if a living user parent can wait() on it
+        bool has_living_user_parent =
+            (cur.parent_pid > 0 && cur.parent_pid < MAX_PROCS) &&
+            (g_procs[cur.parent_pid].state == State::READY ||
+             g_procs[cur.parent_pid].state == State::RUNNING);
+
+        cur.state = has_living_user_parent ? State::ZOMBIE : State::DEAD;
+
         asm volatile("sti; hlt");
         for (;;) asm volatile("hlt");
+    }
+
+    int wait_pid(int pid, int64* out_status) {
+        uint32 me = g_procs[g_current].pid;
+        if (pid <= 0 || pid >= MAX_PROCS) return -1;
+
+        Process& child = g_procs[pid];
+        if (child.state == State::UNUSED || child.parent_pid != me) {
+            return -1;
+        }
+
+        // Yield via timer interrupts until child exits, then re-disable IRQs for sysret
+        while (child.state != State::ZOMBIE && child.state != State::DEAD) {
+            asm volatile("sti; hlt; cli");
+        }
+
+        int64 code = child.exit_code;
+        cleanup_process(child);
+        child = {};
+        child.state = State::UNUSED;
+
+        if (out_status) *out_status = code;
+        return pid;
     }
 }

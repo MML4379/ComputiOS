@@ -4,48 +4,50 @@
 #include <kernel/libk/kprint.hpp>
 #include <kernel/libk/memory.hpp>
 
-static const uint64 HEAP_START = 0xFFFF800000100000ULL;
-static const uint64 HEAP_LIMIT = 0xFFFF800010000000ULL; // 256 MiB of virtual heap
-static const uint64 PAGE_SIZE = 4096;
-static const uint64 ALIGNMENT = 16;
+static constexpr uint64 HEAP_START = 0xFFFF800000100000ULL;
+static constexpr uint64 HEAP_LIMIT = 0xFFFF800010000000ULL; // 256 MiB of virtual heap
+static constexpr uint64 PAGE_SIZE = 4096;
+static constexpr uint64 ALIGNMENT = 16;
 
-struct BlockHeader {
+struct alignas(16) BlockHeader {
     size_t size; // size of user payload
     bool free;
     BlockHeader* next;
     BlockHeader* prev;
 };
 
-static BlockHeader* heap_head = nullptr;
-static uint64 heap_curr_end = HEAP_START;
+static_assert(sizeof(BlockHeader) % ALIGNMENT == 0, "BlockHeader must preserve 16-byte alignment");
 
-static inline uint64 align_up(uint64 addr, uint64 align) { return (addr + align - 1) & ~(align - 1); }
+static BlockHeader* heap_head       = nullptr;
+static BlockHeader* heap_tail       = nullptr;
+static uint64       heap_alloc_end  = HEAP_START; // byte offset of next new block
+static uint64       heap_mapped_end = HEAP_START; // page-aligned mapped virtual limit
 
-// map pages so that "needed_end" is mapped
+static inline uint64 align_up(uint64 addr, uint64 align) {
+    return (addr + align - 1) & ~(align - 1);
+}
+
 static bool expand_heap(uint64 needed_end) {
+    needed_end = align_up(needed_end, PAGE_SIZE);
     if (needed_end > HEAP_LIMIT) {
         kprintf("CPOS_HEAP: reached heap limit!\n");
         return false;
     }
 
-    // map page-by-page from heap_curr_end up to needed_end
-    while (heap_curr_end < needed_end) {
-        uint64 virt_page = heap_curr_end & ~0xFFFULL;
-
-        // allocate physical frame
+    while (heap_mapped_end < needed_end) {
         uint64 phys_frame = pmm::alloc_frame();
         if (phys_frame == 0) {
             kprintf("CPOS_HEAP: out of physical memory!\n");
             return false;
         }
 
-        bool ok = vmm::map_page(virt_page, phys_frame, vmm::PAGE_RW);
+        bool ok = vmm::map_page(heap_mapped_end, phys_frame, vmm::PAGE_PRESENT | vmm::PAGE_RW);
         if (!ok) {
-            kprintf("CPOS_HEAP: failed to map heap page at %x\n", virt_page);
+            kprintf("CPOS_HEAP: failed to map heap page at %x\n", heap_mapped_end);
             return false;
         }
 
-        heap_curr_end = virt_page + PAGE_SIZE;
+        heap_mapped_end += PAGE_SIZE;
     }
 
     return true;
@@ -53,7 +55,9 @@ static bool expand_heap(uint64 needed_end) {
 
 void heap_init() {
     heap_head = nullptr;
-    heap_curr_end = HEAP_START;
+    heap_tail = nullptr;
+    heap_alloc_end = HEAP_START;
+    heap_mapped_end = HEAP_START;
     kprintf("CPOS_HEAP: initialized, virtual [%x, %x]\n",
             HEAP_START, HEAP_LIMIT);
 }
@@ -61,44 +65,58 @@ void heap_init() {
 void* kmalloc(size_t size) {
     if (size == 0) return nullptr;
 
-    // align size
     size = align_up(size, ALIGNMENT);
 
-    // first-fit search for a free block
-    BlockHeader* curr = heap_head;
-    while (curr) {
+    // First-fit search for a free block
+    for (BlockHeader* curr = heap_head; curr; curr = curr->next) {
         if (curr->free && curr->size >= size) {
-            // found a suitable block
+            // Split if the leftover space can hold another header + aligned payload
+            if (curr->size >= size + sizeof(BlockHeader) + ALIGNMENT) {
+                auto* split = (BlockHeader*)((uint64)curr + sizeof(BlockHeader) + size);
+                split->size = curr->size - size - sizeof(BlockHeader);
+                split->free = true;
+                split->prev = curr;
+                split->next = curr->next;
+
+                if (curr->next) {
+                    curr->next->prev = split;
+                } else {
+                    heap_tail = split;
+                }
+
+                curr->size = size;
+                curr->next = split;
+            }
+
             curr->free = false;
             return (void*)((uint64)curr + sizeof(BlockHeader));
         }
-        curr = curr->next;
     }
 
-    // no suitable block found; need to allocate a new one
-    uint64 total_size = sizeof(BlockHeader) + size;
-    uint64 needed_end = align_up((heap_head ? (uint64)heap_head + heap_head->size + sizeof(BlockHeader) : HEAP_START) + total_size, PAGE_SIZE);
+    // No free block fits: append contiguously at heap_alloc_end
+    uint64 block_addr    = heap_alloc_end;
+    uint64 new_alloc_end = block_addr + sizeof(BlockHeader) + size;
 
-    if (!expand_heap(needed_end)) {
-        return nullptr; // failed to expand heap
+    if (new_alloc_end > heap_mapped_end) {
+        if (!expand_heap(new_alloc_end)) {
+            return nullptr;
+        }
     }
 
-    // create new block at the end of the heap
-    BlockHeader* new_block = (BlockHeader*)(heap_curr_end - total_size);
+    heap_alloc_end = new_alloc_end;
+
+    auto* new_block = (BlockHeader*)block_addr;
     new_block->size = size;
     new_block->free = false;
     new_block->next = nullptr;
-    new_block->prev = nullptr;
+    new_block->prev = heap_tail;
 
-    // link into the list
     if (!heap_head) {
         heap_head = new_block;
     } else {
-        BlockHeader* tail = heap_head;
-        while (tail->next) tail = tail->next;
-        tail->next = new_block;
-        new_block->prev = tail;
+        heap_tail->next = new_block;
     }
+    heap_tail = new_block;
 
     return (void*)((uint64)new_block + sizeof(BlockHeader));
 }
@@ -106,16 +124,30 @@ void* kmalloc(size_t size) {
 void kfree(void* ptr) {
     if (!ptr) return;
 
-    BlockHeader* block = (BlockHeader*)((uint64)ptr - sizeof(BlockHeader));
+    auto* block = (BlockHeader*)((uint64)ptr - sizeof(BlockHeader));
     block->free = true;
 
-    // coalescing with next block if free
+    // Coalesce with next block if free
     if (block->next && block->next->free) {
         BlockHeader* next = block->next;
         block->size += sizeof(BlockHeader) + next->size;
         block->next = next->next;
         if (next->next) {
             next->next->prev = block;
+        } else {
+            heap_tail = block;
+        }
+    }
+
+    // Coalesce with previous block if free
+    if (block->prev && block->prev->free) {
+        BlockHeader* prev = block->prev;
+        prev->size += sizeof(BlockHeader) + block->size;
+        prev->next = block->next;
+        if (block->next) {
+            block->next->prev = prev;
+        } else {
+            heap_tail = prev;
         }
     }
 }

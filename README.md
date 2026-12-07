@@ -6,22 +6,24 @@ I don't have any idea where the name (more so the "i" in ComputiOS) came from, b
 I want this operating system to be able to play Crab Rave on YouTube, while rendering a nice looking UI. This goal is definitely more than ambitious, but I believe with enough time I can meet that goal. It will be a 64-bit OS, targeted towards real, modern hardware.
 
 ## What I've built so far
-- A custom BIOS bootloader that sets up long mode, paging, video, and loads the kernel.
+- A custom BIOS bootloader that sets up long mode, paging, VBE video, and loads the kernel.
 - A 64-bit higher-half kernel with GDT, TSS, IDT, exception handling, COM1 serial logging, and a PIC tick system.
-- Physical memory manager (E820-based), virtual memory manager with per-process address spaces, and a 256 MiB kernel heap.
+- Physical memory manager (E820-based), virtual memory manager (4 GiB identity map + per-process address spaces), and a 256 MiB kernel heap.
 - A device/driver manager (KDM) with PCI bus scanning that binds devices to drivers on boot.
 - An AHCI SATA DMA driver for reading and writing disks (`disk0`, etc.), plus PS/2 keyboard and mouse drivers.
-- A Virtual Filesystem (VFS) layer and CPFS v1, a custom journaling filesystem with a Write-Ahead Log (WAL) for atomic writes and crash replay.
+- A Virtual Filesystem (VFS) layer and **CPFS v2**, a custom journaling filesystem with real directory trees, block bitmaps, and a Write-Ahead Log (WAL) for atomic writes and crash replay.
 - An ELF64 loader that loads and runs user-space executables directly from disk.
-- A preemptive Ring 3 scheduler with process cleanup/reaping and address-space teardown on exit.
-- A `syscall`/`sysretq` interface with per-process file descriptors (`open`, `read`, `write`, `close`, `spawn`, `wait`, `exit`).
-- A 32-bit framebuffer software GUI renderer with basic draggable windows.
+- A preemptive Ring 3 scheduler with process cleanup/reaping and address-space/SHM teardown on exit.
+- A `syscall`/`sysretq` interface with per-process file descriptors, filesystem ops (`open`, `read`, `write`, `close`, `mkdir`, `readdir`), process management (`spawn`, `wait`, `exit`, `yield`), userspace memory (`mmap`/`munmap`), Shared Memory (`shm_create`/`shm_map`), and message-passing IPC (`ipc_send`/`ipc_recv`).
+- A **Ring 3 Desktop Compositor** (`desktop.elf`) with dirty-rectangle rendering, shared-memory window blitting, Z-ordering, draggable windows, taskbar, launcher menu, and power controls.
+- A **First-Boot Profile Wizard & Login Manager** (`login.elf`) supporting multi-user profiles, optional hashed passwords, session persistence, and logging out/switching users.
+- Standalone Ring 3 apps (**Terminal** and **File Manager**) built on a shared userspace GUI toolkit.
 
 ## What I'm planning to add in the future (in no particular order)
-- CPFS v2 with real directory trees, long filenames/paths, block bitmaps, and large file/volume support.
-- A Ring 3 window/desktop manager and user-level driver support.
-- A FAT32 driver, userspace memory allocation (`mmap`), and a standard `libc` for porting existing apps.
-- Thread support in the scheduler and an upgraded tick system using the APIC.
+- Migrating from the legacy 8259 PIC to the Local APIC timer and I/O APIC, plus thread support in the scheduler.
+- A user-level driver model (capability-gated MMIO, port I/O, and IRQ-to-IPC forwarding).
+- A FAT32 driver and a standard `libc` (like `mlibc`) for porting existing apps.
+- More built-in userspace apps (`Notes`, `Settings`, etc.).
 - A USB HID driver for keyboards, mice, controllers, and such.
 - UEFI boot support (written myself, of course).
 - Network Interface Device drivers, TCP/IP, and HTTP/TLS support.
@@ -48,6 +50,6 @@ Open PowerShell in the root of the repository:
   ```powershell
   ./build.ps1 -Run
   ```
-`build.ps1` handles cleaning/rebuilding into the `build/` directory and formatting the raw disk image with CPFS automatically.
+`build.ps1` handles cleaning/rebuilding into the `build/` directory and formatting the raw disk image with CPFS (v2) automatically.
 
-Linux/MacOS build instructions are coming soon, but I am more focused on getting the OS closer and closer to the goal. When I get CPFS v2 and the desktop manager going, I will start publishing compiled releases that you can run in a VM or on a USB drive with a legacy BIOS-supported computer.
+Linux/MacOS build instructions are coming soon, but I am more focused on getting the OS closer and closer to the goal. Now that CPFS v2 and the user-mode desktop manager are up and running, compiled releases that you can boot in a VM or on a USB drive with a legacy BIOS-supported computer are on the way.

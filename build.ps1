@@ -379,7 +379,7 @@ foreach ($lib in @("crt0", "api")) {
 }
 
 # User applications
-$user_apps = @("test_app", "login", "desktop", "terminal", "file_manager")
+$user_apps = @("test_app", "login", "desktop", "terminal", "file_manager", "about")
 foreach ($app in $user_apps) {
     $app_obj = "$USER_BUILD\$app.o"
     $app_elf = "$USER_BUILD\$app.elf"
@@ -425,10 +425,11 @@ try {
         "users",
         "apps"
     ) -Files @{
-        "cpos/system/login.elf"                = "$USER_BUILD\login.elf"
-        "cpos/system/desktop.elf"              = "$USER_BUILD\desktop.elf"
+        "cpos/system/login.elf" = "$USER_BUILD\login.elf"
+        "cpos/system/desktop.elf" = "$USER_BUILD\desktop.elf"
         "apps/ComputiOS/Terminal/terminal.elf" = "$USER_BUILD\terminal.elf"
-        "apps/ComputiOS/FileManager/fm.elf"    = "$USER_BUILD\file_manager.elf"
+        "apps/ComputiOS/FileManager/fm.elf" = "$USER_BUILD\file_manager.elf"
+        "apps/ComputiOS/About/about.elf" = "$USER_BUILD\about.elf"
     }
 } finally {
     $fs.Dispose()

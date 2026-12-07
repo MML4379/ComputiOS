@@ -25,6 +25,7 @@ namespace cpos::sys {
     constexpr uint64_t SYS_IPC_RECV = 21;
     constexpr uint64_t SYS_GETPID = 22;
     constexpr uint64_t SYS_YIELD = 23;
+    constexpr uint64_t SYS_SYSINFO = 24;
 
     constexpr uint32_t INPUT_NONE = 0;
     constexpr uint32_t INPUT_KEY = 1;
@@ -77,6 +78,10 @@ namespace cpos::sys {
         uint8_t hour;
         uint8_t minute;
         uint8_t second;
+    };
+
+    struct SysInfo {
+        uint64_t total_ram;
     };
 
     enum : uint32_t {
@@ -281,6 +286,15 @@ namespace cpos::sys {
 
     inline void yield() {
         asm volatile("syscall" :: "a"(SYS_YIELD) : "rcx", "r11", "memory");
+    }
+
+    inline int64_t sysinfo(SysInfo* out) {
+        int64_t ret;
+        asm volatile("syscall"
+        : "=a"(ret)
+        : "a"(SYS_SYSINFO), "D"(out)
+        : "rcx", "r11", "memory");
+        return ret;
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

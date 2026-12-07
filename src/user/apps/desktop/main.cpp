@@ -4,32 +4,32 @@
 #include <stdint.h>
 
 namespace {
-    constexpr uint32_t COL_DESKTOP    = 0x2A32C6;
-    constexpr uint32_t COL_BAR        = 0xC6C6C6;
-    constexpr uint32_t COL_MENU_BG    = 0xC8C8C8;
-    constexpr uint32_t COL_MENU_DARK  = 0x868686;
-    constexpr uint32_t COL_TILE       = 0x8C8C8C;
+    constexpr uint32_t COL_DESKTOP = 0x2A32C6;
+    constexpr uint32_t COL_BAR = 0xC6C6C6;
+    constexpr uint32_t COL_MENU_BG = 0xC8C8C8;
+    constexpr uint32_t COL_MENU_DARK = 0x868686;
+    constexpr uint32_t COL_TILE = 0x8C8C8C;
     constexpr uint32_t COL_TILE_HOVER = 0x767676;
-    constexpr uint32_t COL_BTN        = 0xFFFFFF;
+    constexpr uint32_t COL_BTN = 0xFFFFFF;
     constexpr uint32_t COL_BTN_ACTIVE = 0xDCE6FF;
-    constexpr uint32_t COL_BORDER     = 0x404040;
-    constexpr uint32_t COL_TEXT       = 0x101010;
-    constexpr uint32_t COL_WHITE      = 0xFFFFFF;
-    constexpr uint32_t COL_TITLE_ACT  = 0x204A87;
+    constexpr uint32_t COL_BORDER = 0x404040;
+    constexpr uint32_t COL_TEXT = 0x101010;
+    constexpr uint32_t COL_WHITE = 0xFFFFFF;
+    constexpr uint32_t COL_TITLE_ACT = 0x204A87;
     constexpr uint32_t COL_TITLE_INAC = 0x6A6A6A;
 
-    constexpr int32_t TOP_BAR_H    = 32;
+    constexpr int32_t TOP_BAR_H = 32;
     constexpr int32_t BOTTOM_BAR_H = 44;
-    constexpr int32_t TITLE_H      = 28;
-    constexpr int     MAX_WINDOWS  = 16;
+    constexpr int32_t TITLE_H = 28;
+    constexpr int MAX_WINDOWS = 16;
 
     struct ClientWin {
-        bool      used;
-        uint64_t  id;
-        uint32_t  owner_pid;
-        int32_t   x, y, w, h;
+        bool used;
+        uint64_t id;
+        uint32_t owner_pid;
+        int32_t x, y, w, h;
         uint32_t* pixels;
-        char      title[32];
+        char title[32];
     };
 
     bool hit(int32_t mx, int32_t my, int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -325,11 +325,14 @@ int main() {
                             } else if (hit(mx, my, 84, my0 + 44, 56, 56)) {
                                 cpos::sys::spawn("1:/apps/ComputiOS/Terminal/terminal.elf");
                                 menu_open = power_open = false;
+                            } else if (hit(mx, my, 152, my0 + 44, 56, 56)) {
+                                cpos::sys::spawn("1:/apps/ComputiOS/About/about.elf");
+                                menu_open = power_open = false;
                             } else if (hit(mx, my, 0, my0 + mh - 40, mw, 40)) {
                                 power_open = !power_open;
                             } else if (power_open) {
                                 int32_t py = my0 + mh - 40 - 96;
-                                if (hit(mx, my, 0, py, mw, 32))           cpos::sys::power(cpos::sys::POWER_SHUTDOWN);
+                                if (hit(mx, my, 0, py, mw, 32)) cpos::sys::power(cpos::sys::POWER_SHUTDOWN);
                                 else if (hit(mx, my, 0, py + 32, mw, 32)) cpos::sys::power(cpos::sys::POWER_RESTART);
                                 else if (hit(mx, my, 0, py + 64, mw, 32)) {
                                     for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -388,10 +391,10 @@ int main() {
                             mark_all();
                             cpos::sys::IpcMessage mm{};
                             mm.type = cpos::sys::MSG_MOUSE_EVENT;
-                            mm.a0   = (uint64_t)(mx - w.x);
-                            mm.a1   = (uint64_t)(my - (w.y + TITLE_H));
-                            mm.a2   = ev.buttons;
-                            mm.a3   = 1;
+                            mm.a0 = (uint64_t)(mx - w.x);
+                            mm.a1 = (uint64_t)(my - (w.y + TITLE_H));
+                            mm.a2 = ev.buttons;
+                            mm.a3 = 1;
                             cpos::sys::ipc_send(w.owner_pid, &mm);
                         }
                         break;
@@ -455,8 +458,10 @@ int main() {
 
             cv.fill_rect(16, my0 + 44, 56, 56, hit(mx, my, 16, my0 + 44, 56, 56) ? COL_TILE_HOVER : COL_TILE);
             cv.fill_rect(84, my0 + 44, 56, 56, hit(mx, my, 84, my0 + 44, 56, 56) ? COL_TILE_HOVER : COL_TILE);
+            cv.fill_rect(152, my0 + 44, 56, 56, hit(mx, my, 152, my0 + 44, 56, 56) ? COL_TILE_HOVER : COL_TILE);
             cv.draw_text(30, my0 + 64, "FM", COL_TEXT, 2);
             cv.draw_text(106, my0 + 64, "T", COL_TEXT, 2);
+            cv.draw_text(174, my0 + 64, "i", COL_TEXT, 2);
 
             if (power_open) {
                 int32_t py = my0 + mh - 40 - 96;

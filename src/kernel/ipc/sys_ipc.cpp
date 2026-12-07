@@ -38,6 +38,10 @@ namespace {
         volatile uint32 count;
     };
 
+    struct SysInfo {
+        uint64 total_ram;
+    };
+
     ShmObject g_shms[MAX_SHM_OBJECTS] = {};
     Inbox g_inboxes[MAX_PROCS] = {};
     uint32 g_compositor_pid = 0;
@@ -158,6 +162,13 @@ extern "C" int64 sys_ipc_send(uint64 dst_pid, uint64 msg_ptr, uint64, uint64, ui
     box.msgs[box.tail] = msg;
     box.tail = (box.tail + 1) % INBOX_CAP;
     box.count++;
+    return 0;
+}
+
+extern "C" int64 sys_sysinfo(uint64 out_ptr, uint64, uint64, uint64, uint64) {
+    if (!out_ptr) return -1;
+    auto* out = reinterpret_cast<SysInfo*>(out_ptr);
+    out->total_ram = pmm::total_memory();
     return 0;
 }
 

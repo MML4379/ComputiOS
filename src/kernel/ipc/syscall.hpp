@@ -28,6 +28,7 @@ enum SYSCALL_NUMBER : uint64 {
     SYS_IPC_RECV = 21,
     SYS_GETPID = 22,
     SYS_YIELD = 23,
+    SYS_SYSINFO = 24,
     SYS_MAX
 };
 

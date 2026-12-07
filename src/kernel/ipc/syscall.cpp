@@ -24,6 +24,7 @@ extern "C" int64 sys_ipc_send(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_ipc_recv(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_getpid(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_yield(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_sysinfo(uint64, uint64, uint64, uint64, uint64);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -49,7 +50,8 @@ static syscall_fn table[SYS_MAX] = {
     sys_ipc_send,
     sys_ipc_recv,
     sys_getpid,
-    sys_yield
+    sys_yield,
+    sys_sysinfo
 };
 
 extern "C" int64 syscall_dispatch(uint64 num, uint64 a, uint64 b, uint64 c, uint64 d, uint64 e) {

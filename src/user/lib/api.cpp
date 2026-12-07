@@ -18,5 +18,18 @@ namespace cpos {
 
     [[noreturn]] void exit(int code) {
         sys::exit(code);
-    }
+    }   
+}
+
+extern "C" void* memcpy(void* dst, const void* src, size_t n) {
+    auto* d = static_cast<uint8_t*>(dst);
+    const auto* s = static_cast<const uint8_t*>(src);
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    return dst;
+}
+
+extern "C" void* memset(void* dst, int val, size_t n) {
+    auto* d = static_cast<uint8_t*>(dst);
+    for (size_t i = 0; i < n; i++) d[i] = static_cast<uint8_t>(val);
+    return dst;
 }

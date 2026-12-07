@@ -153,9 +153,9 @@ namespace ps2 {
             return;
         }
 
-        // Enable IRQs for kb and mouse, enable both clocks, disable translation
-        cfg |= (CFG_KB_IRQ | CFG_AUX_IRQ);
-        cfg &= ~((1 << 4) | (1 << 5) | CFG_TRANSLATE);
+        // Enable IRQs for kb and mouse, enable Set 2 -> Set 1 translation, enable both clocks
+        cfg |= (CFG_KB_IRQ | CFG_AUX_IRQ | CFG_TRANSLATE);
+        cfg &= ~((1 << 4) | (1 << 5));
 
         // Write config
         if (!write_cmd(CMD_WRITE_CFG)) {

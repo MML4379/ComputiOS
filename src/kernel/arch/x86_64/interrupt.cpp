@@ -38,7 +38,11 @@ extern "C" void exception_dispatch(InterruptFrame* frame) {
         for (;;) asm volatile("cli; hlt");
     }
 
-    kprintf("EXCEPTION vec=%d err=%x rip=%x", frame->vector, frame->error, frame->rip);
+    kprintf("EXCEPTION vec=%d err=%x rip=%x cs=%x ss=%x rsp=%x\n",
+        frame->vector, frame->error, frame->rip, frame->cs, frame->ss, frame->rsp);
+        uint64* st = reinterpret_cast<uint64*>(frame->rsp);
+    kprintf("  iretq frame: rip=%x cs=%x rflags=%x rsp=%x ss=%x\n",
+        st[0], st[1], st[2], st[3], st[4]);
     panic("Unhandled exception");
 }
 

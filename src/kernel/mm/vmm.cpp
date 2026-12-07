@@ -48,6 +48,27 @@ namespace vmm {
     void init() {
         uint64 cr3 = get_cr3();
         kprintf("CPOS_VMM: CR3=%x\n", cr3);
+
+        uint64* pml4 = get_pml4();
+        uint64* pdpt = phys_to_virt(pml4[0] & ~0xFFFULL);
+
+        // identity-map 0..4GiB using 2MiB huge pages (supervisor-only)
+        for (uint64 gib = 0; gib < 4; gib++) {
+            uint64 pd_phys = pmm::alloc_frame();
+            if (!pd_phys) {
+                kputs("CPOS_VMM: OOM while expanding identity map!");
+                return;
+            }
+            uint64* pd = phys_to_virt(pd_phys);
+            for (uint64 i = 0; i < 512; i++) {
+                uint64 phys = (gib << 30) | (i << 21);
+                pd[i] = phys | PAGE_PRESENT | PAGE_RW | PAGE_HUGE; 
+            }
+            pdpt[gib] = pd_phys | PAGE_PRESENT | PAGE_RW;
+        }
+
+        // Flush the TLB with updated identity map
+        asm volatile("mov %0, %%cr3" :: "r"(cr3) : "memory");
     }
 
     static uint64* ensure_table(uint64* parent, uint64 index, bool user, bool& created) {
@@ -243,6 +264,7 @@ namespace vmm {
         // Slot 0 (identity map) and slots 256..511 (kernel/heap/MMIO) are shared.
         for (int l4 = 1; l4 < 256; l4++) {
             if (!(pml4[l4] & PAGE_PRESENT)) continue;
+            bool free_leaf_frames = (l4 != 3 && l4 != 4);
             uint64 pdpt_phys = pml4[l4] & ~0xFFFULL;
             uint64* pdpt = phys_to_virt(pdpt_phys);
 
@@ -256,9 +278,11 @@ namespace vmm {
                     uint64 pt_phys = pd[l2] & ~0xFFFULL;
                     uint64* pt = phys_to_virt(pt_phys);
 
-                    for (int l1 = 0; l1 < 512; l1++) {
-                        if (!(pt[l1] & PAGE_PRESENT)) continue;
-                        pmm::free_frame(pt[l1] & ~0xFFFULL);
+                    if (free_leaf_frames) {
+                        for (int l1 = 0; l1 < 512; l1++) {
+                            if (!(pt[l1] & PAGE_PRESENT)) continue;
+                            pmm::free_frame(pt[l1] & ~0xFFFULL);
+                        }
                     }
                     pmm::free_frame(pt_phys);
                 }

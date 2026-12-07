@@ -5,11 +5,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$NASM       = "nasm"
-$QEMU       = "qemu-system-x86_64"
-$CLANGXX    = "clang++"
-$LLD        = "ld.lld"
-$OBJCOPY    = "llvm-objcopy"
+$NASM = "nasm"
+$QEMU = "qemu-system-x86_64"
+$CLANGXX = "clang++"
+$LLD = "ld.lld"
+$OBJCOPY = "llvm-objcopy"
 
 $BUILD_DIR = Join-Path $PSScriptRoot "build"
 $SRC_DIR = Join-Path $PSScriptRoot "src"
@@ -121,6 +121,9 @@ $objs = @(
     @{ Src = "$IPC_DIR\sys_fs.cpp"; Out = "$BUILD_DIR\sys_fs.o"; Type = "cpp" },
     @{ Src = "$IPC_DIR\sys_proc.cpp"; Out = "$BUILD_DIR\sys_proc.o"; Type = "cpp" },
     @{ Src = "$IPC_DIR\sys_exit.cpp"; Out = "$BUILD_DIR\sys_exit.o"; Type = "cpp" },
+    @{ Src = "$IPC_DIR\sys_mm.cpp"; Out = "$BUILD_DIR\sys_mm.o"; Type = "cpp" },
+    @{ Src = "$IPC_DIR\sys_desktop.cpp"; Out = "$BUILD_DIR\sys_desktop.o"; Type = "cpp" },
+    @{ Src = "$IPC_DIR\sys_ipc.cpp"; Out = "$BUILD_DIR\sys_ipc.o"; Type = "cpp" },
     @{ Src = "$PROC_DIR\scheduler.cpp"; Out = "$BUILD_DIR\scheduler.o"; Type = "cpp" },
     @{ Src = "$PROC_DIR\elf.cpp"; Out = "$BUILD_DIR\elf.o"; Type = "cpp" },
 
@@ -155,69 +158,206 @@ function Write-CpfsVolume {
         [System.IO.FileStream]$Stream,
         [long]$StartLba,
         [long]$TotalBlocks,
-        [hashtable]$Files # @{ "bin/test_app.elf" = "build\user\test_app.elf" }
+        [string[]]$Directories = @(),
+        [hashtable]$Files = @{}
     )
 
     $blockSize     = 4096
     $volByteOffset = $StartLba * 512
-    $journalStart  = [uint64]1
+
+    $journalStart = [uint64]1
     $journalBlocks = [uint64]64
-    $tableStart    = [uint64]65
-    $tableBlocks   = [uint64]8
-    $dataStart     = [uint64]73
+    $bitmapStart = [uint64]($journalStart + $journalBlocks) # Block 65
+    $bitmapBlocks = [uint64][Math]::Ceiling($TotalBlocks / 32768.0)
+    $inodeStart = [uint64]($bitmapStart + $bitmapBlocks)
+    $inodeBlocks = [uint64]256 # 4096 inodes (16 per block)
+    $dataStart = [uint64]($inodeStart + $inodeBlocks)
 
-    $tableBuf = New-Object byte[] ($tableBlocks * $blockSize)
-    $nextDataBlock = $dataStart
-    $entryIdx = 0
+    $bitmapBuf = New-Object byte[] ($bitmapBlocks * $blockSize)
+    $inodeBuf = New-Object byte[] ($inodeBlocks * $blockSize)
 
-    foreach ($kv in $Files.GetEnumerator()) {
-        $relPath = $kv.Key
-        $srcFile = $kv.Value
-        [byte[]]$fileBytes = [System.IO.File]::ReadAllBytes($srcFile)
+    $script:nextInodeId   = [uint32]2 # 0 = reserved, 1 = root dir
+    $script:nextDataBlock = [uint64]$dataStart
 
-        # Write file data at $nextDataBlock
-        $Stream.Position = $volByteOffset + ($nextDataBlock * $blockSize)
-        $Stream.Write($fileBytes, 0, $fileBytes.Length)
-
-        # Populate 128-byte CpfsEntry
-        $off = $entryIdx * 128
-        $pathBytes = [System.Text.Encoding]::ASCII.GetBytes($relPath)
-        [Array]::Copy($pathBytes, 0, $tableBuf, $off, [Math]::Min($pathBytes.Length, 95))
-        [Array]::Copy([BitConverter]::GetBytes([uint64]$nextDataBlock),    0, $tableBuf, $off + 96,  8)
-        [Array]::Copy([BitConverter]::GetBytes([uint64]$fileBytes.Length), 0, $tableBuf, $off + 104, 8)
-        [Array]::Copy([BitConverter]::GetBytes([uint32]1),                 0, $tableBuf, $off + 112, 4)
-
-        $blocksUsed = [uint64][Math]::Ceiling([Math]::Max(1, $fileBytes.Length) / $blockSize)
-        $nextDataBlock += $blocksUsed
-        $entryIdx++
+    function Set-BlockUsed([uint64]$blk) {
+        $byteIdx = [int]($blk -shr 3)
+        $bitIdx  = [int]($blk -band 7)
+        $bitmapBuf[$byteIdx] = $bitmapBuf[$byteIdx] -bor (1 -shl $bitIdx)
     }
 
-    # Write File Entry Table
-    $Stream.Position = $volByteOffset + ($tableStart * $blockSize)
-    $Stream.Write($tableBuf, 0, $tableBuf.Length)
+    function Write-InodeRecord {
+        param(
+            [uint32]$Id,
+            [uint16]$Type,
+            [uint64]$SizeBytes,
+            [uint32]$ParentId,
+            [uint64]$ExtentStart,
+            [uint32]$ExtentBlocks
+        )
+        $off = [int]($Id * 256)
+        [Array]::Copy([BitConverter]::GetBytes($Id), 0, $inodeBuf, $off + 0,  4)
+        [Array]::Copy([BitConverter]::GetBytes($Type), 0, $inodeBuf, $off + 4,  2)
+        [Array]::Copy([BitConverter]::GetBytes([uint16]0), 0, $inodeBuf, $off + 6,  2) # flags
+        [Array]::Copy([BitConverter]::GetBytes($SizeBytes), 0, $inodeBuf, $off + 8,  8)
+        [Array]::Copy([BitConverter]::GetBytes($ParentId), 0, $inodeBuf, $off + 32, 4)
+        if ($ExtentBlocks -gt 0) {
+            [Array]::Copy([BitConverter]::GetBytes([uint32]1), 0, $inodeBuf, $off + 36, 4) # extent_count
+            [Array]::Copy([BitConverter]::GetBytes($ExtentStart), 0, $inodeBuf, $off + 40, 8) # direct[0].start_block
+            [Array]::Copy([BitConverter]::GetBytes($ExtentBlocks), 0, $inodeBuf, $off + 48, 4) # direct[0].block_count
+        }
+    }
 
-    # Write Superblock (Block 0)
+    # Mark metadata blocks [0 .. dataStart - 1] as used
+    for ([uint64]$b = 0; $b -lt $dataStart; $b++) {
+        Set-BlockUsed $b
+    }
+
+    # In-memory directory tree ("" = root inode 1)
+    $dirs = [ordered]@{}
+    $dirs[""] = @{
+        Id       = [uint32]1
+        ParentId = [uint32]1
+        Entries  = New-Object System.Collections.ArrayList
+    }
+
+    function Ensure-Dir([string]$RelPath) {
+        $clean = $RelPath.Trim('/')
+        if ([string]::IsNullOrEmpty($clean)) { return $dirs[""] }
+        if ($dirs.Contains($clean)) { return $dirs[$clean] }
+
+        $parts = $clean.Split('/', [System.StringSplitOptions]::RemoveEmptyEntries)
+        $curPath = ""
+        $parent  = $dirs[""]
+
+        foreach ($part in $parts) {
+            $nextPath = if ($curPath -eq "") { $part } else { "$curPath/$part" }
+            if (-not $dirs.Contains($nextPath)) {
+                $id = $script:nextInodeId
+                $script:nextInodeId++
+                $dirs[$nextPath] = @{
+                    Id       = $id
+                    ParentId = $parent.Id
+                    Entries  = New-Object System.Collections.ArrayList
+                }
+                [void]$parent.Entries.Add(@{ Id = $id; Type = [uint16]2; Name = $part })
+            }
+            $parent  = $dirs[$nextPath]
+            $curPath = $nextPath
+        }
+        return $parent
+    }
+
+    # 1. Create seeded directories
+    foreach ($d in $Directories) {
+        [void](Ensure-Dir $d)
+    }
+
+    # 2. Write files and attach them to their parent directories
+    foreach ($kv in $Files.GetEnumerator()) {
+        $clean   = $kv.Key.Trim('/')
+        $srcFile = $kv.Value
+        $slash   = $clean.LastIndexOf('/')
+        $parentPath = if ($slash -ge 0) { $clean.Substring(0, $slash) } else { "" }
+        $fileName   = if ($slash -ge 0) { $clean.Substring($slash + 1) } else { $clean }
+
+        $parent = Ensure-Dir $parentPath
+        [byte[]]$fileBytes = [System.IO.File]::ReadAllBytes($srcFile)
+
+        $fileId = $script:nextInodeId
+        $script:nextInodeId++
+
+        $startBlk   = [uint64]0
+        $blocksUsed = [uint32]0
+        if ($fileBytes.Length -gt 0) {
+            $startBlk   = $script:nextDataBlock
+            $blocksUsed = [uint32][Math]::Ceiling($fileBytes.Length / [double]$blockSize)
+
+            $Stream.Position = $volByteOffset + ($startBlk * $blockSize)
+            $Stream.Write($fileBytes, 0, $fileBytes.Length)
+
+            for ([uint64]$i = 0; $i -lt $blocksUsed; $i++) {
+                Set-BlockUsed ($startBlk + $i)
+            }
+            $script:nextDataBlock += $blocksUsed
+        }
+
+        Write-InodeRecord -Id $fileId -Type 1 -SizeBytes ([uint64]$fileBytes.Length) `
+            -ParentId $parent.Id -ExtentStart $startBlk -ExtentBlocks $blocksUsed
+
+        [void]$parent.Entries.Add(@{ Id = $fileId; Type = [uint16]1; Name = $fileName })
+    }
+
+    # 3. Serialize directory data blocks and directory inodes
+    foreach ($dir in $dirs.Values) {
+        $startBlk   = [uint64]0
+        $blocksUsed = [uint32]0
+        $sizeBytes  = [uint64]0
+
+        if ($dir.Entries.Count -gt 0) {
+            $startBlk   = $script:nextDataBlock
+            $blocksUsed = [uint32][Math]::Ceiling($dir.Entries.Count / 16.0)
+            $sizeBytes  = [uint64]($blocksUsed * $blockSize)
+            $dirBuf     = New-Object byte[] ($blocksUsed * $blockSize)
+
+            for ($i = 0; $i -lt $dir.Entries.Count; $i++) {
+                $ent = $dir.Entries[$i]
+                $off = $i * 256
+                $nameBytes = [System.Text.Encoding]::ASCII.GetBytes($ent.Name)
+                $nameLen   = [Math]::Min($nameBytes.Length, 247)
+
+                [Array]::Copy([BitConverter]::GetBytes([uint32]$ent.Id),      0, $dirBuf, $off + 0, 4)
+                [Array]::Copy([BitConverter]::GetBytes([uint16]$ent.Type),    0, $dirBuf, $off + 4, 2)
+                [Array]::Copy([BitConverter]::GetBytes([uint16]$nameLen),     0, $dirBuf, $off + 6, 2)
+                [Array]::Copy($nameBytes,                                     0, $dirBuf, $off + 8, $nameLen)
+            }
+
+            $Stream.Position = $volByteOffset + ($startBlk * $blockSize)
+            $Stream.Write($dirBuf, 0, $dirBuf.Length)
+
+            for ([uint64]$i = 0; $i -lt $blocksUsed; $i++) {
+                Set-BlockUsed ($startBlk + $i)
+            }
+            $script:nextDataBlock += $blocksUsed
+        }
+
+        Write-InodeRecord -Id $dir.Id -Type 2 -SizeBytes $sizeBytes `
+            -ParentId $dir.ParentId -ExtentStart $startBlk -ExtentBlocks $blocksUsed
+    }
+
+    # 4. Write Block Bitmap & Inode Table
+    $Stream.Position = $volByteOffset + ($bitmapStart * $blockSize)
+    $Stream.Write($bitmapBuf, 0, $bitmapBuf.Length)
+
+    $Stream.Position = $volByteOffset + ($inodeStart * $blockSize)
+    $Stream.Write($inodeBuf, 0, $inodeBuf.Length)
+
+    # 5. Write Superblock (Block 0)
     $sb = New-Object byte[] $blockSize
-    $magic = [System.Text.Encoding]::ASCII.GetBytes("CPFS0001")
+    $magic = [System.Text.Encoding]::ASCII.GetBytes("CPFS0002")
+    $inodeCount = [uint32]($script:nextInodeId - 1)
+
     [Array]::Copy($magic, 0, $sb, 0, 8)
-    [Array]::Copy([BitConverter]::GetBytes([uint32]1),             0, $sb, 8,  4) # version
-    [Array]::Copy([BitConverter]::GetBytes([uint32]$blockSize),    0, $sb, 12, 4) # block_size
-    [Array]::Copy([BitConverter]::GetBytes([uint64]$TotalBlocks),  0, $sb, 16, 8)
-    [Array]::Copy([BitConverter]::GetBytes($journalStart),         0, $sb, 24, 8)
-    [Array]::Copy([BitConverter]::GetBytes($journalBlocks),        0, $sb, 32, 8)
-    [Array]::Copy([BitConverter]::GetBytes([uint64]0),             0, $sb, 40, 8) # journal_seq
-    [Array]::Copy([BitConverter]::GetBytes($tableStart),           0, $sb, 48, 8)
-    [Array]::Copy([BitConverter]::GetBytes($tableBlocks),          0, $sb, 56, 8)
-    [Array]::Copy([BitConverter]::GetBytes($dataStart),            0, $sb, 64, 8)
-    [Array]::Copy([BitConverter]::GetBytes([uint32]$entryIdx),     0, $sb, 72, 4)
-    [Array]::Copy([BitConverter]::GetBytes([uint32]0),             0, $sb, 76, 4) # flags (clean)
+    [Array]::Copy([BitConverter]::GetBytes([uint32]2), 0, $sb, 8,  4) # version
+    [Array]::Copy([BitConverter]::GetBytes([uint32]$blockSize), 0, $sb, 12, 4) # block_size
+    [Array]::Copy([BitConverter]::GetBytes([uint64]$TotalBlocks), 0, $sb, 16, 8) # total_blocks
+    [Array]::Copy([BitConverter]::GetBytes($journalStart), 0, $sb, 24, 8) # journal_start
+    [Array]::Copy([BitConverter]::GetBytes($journalBlocks), 0, $sb, 32, 8) # journal_blocks
+    [Array]::Copy([BitConverter]::GetBytes([uint64]0), 0, $sb, 40, 8) # journal_seq
+    [Array]::Copy([BitConverter]::GetBytes($bitmapStart), 0, $sb, 48, 8) # bitmap_start
+    [Array]::Copy([BitConverter]::GetBytes($bitmapBlocks), 0, $sb, 56, 8) # bitmap_blocks
+    [Array]::Copy([BitConverter]::GetBytes($inodeStart), 0, $sb, 64, 8) # inode_start
+    [Array]::Copy([BitConverter]::GetBytes($inodeBlocks), 0, $sb, 72, 8) # inode_blocks
+    [Array]::Copy([BitConverter]::GetBytes($inodeCount), 0, $sb, 80, 4) # inode_count
+    [Array]::Copy([BitConverter]::GetBytes([uint32]1), 0, $sb, 84, 4) # root_inode
+    [Array]::Copy([BitConverter]::GetBytes($dataStart), 0, $sb, 88, 8) # data_start
+    [Array]::Copy([BitConverter]::GetBytes([uint32]0), 0, $sb, 96, 4) # flags
 
     $Stream.Position = $volByteOffset
     $Stream.Write($sb, 0, $sb.Length)
 }
 
 # --- Build Userspace Runtime & Apps ---
-$USER_DIR   = "$SRC_DIR\user"
+$USER_DIR = "$SRC_DIR\user"
 $USER_BUILD = "$BUILD_DIR\user"
 New-Item -ItemType Directory -Force -Path $USER_BUILD | Out-Null
 
@@ -239,11 +379,10 @@ foreach ($lib in @("crt0", "api")) {
 }
 
 # User applications
-$user_apps = @("test_app")
+$user_apps = @("test_app", "login", "desktop", "terminal", "file_manager")
 foreach ($app in $user_apps) {
     $app_obj = "$USER_BUILD\$app.o"
     $app_elf = "$USER_BUILD\$app.elf"
-    $app_bin = "$USER_BUILD\$app.bin"
 
     & clang++ @USER_CXXFLAGS -c "$USER_DIR\apps\$app\main.cpp" -o $app_obj
     if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -281,8 +420,15 @@ try {
     Write-BytesAtSector $fs "$BUILD_DIR\stage1.bin" 0
     Write-BytesAtSector $fs "$BUILD_DIR\stage2.bin" 1
     Write-BytesAtSector $fs "$BUILD_DIR\kernel.bin" 33
-    Write-CpfsVolume -Stream $fs -StartLba 2048 -TotalBlocks 130816 -Files @{
-        "bin/test_app.elf" = "$USER_BUILD\test_app.elf"
+    Write-CpfsVolume -Stream $fs -StartLba 2048 -TotalBlocks 130816 -Directories @(
+        "cpos/system/drivers",
+        "users",
+        "apps"
+    ) -Files @{
+        "cpos/system/login.elf"                = "$USER_BUILD\login.elf"
+        "cpos/system/desktop.elf"              = "$USER_BUILD\desktop.elf"
+        "apps/ComputiOS/Terminal/terminal.elf" = "$USER_BUILD\terminal.elf"
+        "apps/ComputiOS/FileManager/fm.elf"    = "$USER_BUILD\file_manager.elf"
     }
 } finally {
     $fs.Dispose()
@@ -296,6 +442,8 @@ if ($Run) {
         "-vga", "std",
         "-device", "ich9-ahci,id=ahci",
         "-drive", "id=disk,file=$imgPath,format=raw,if=none",
-        "-device", "ide-hd,drive=disk,bus=ahci.0"
+        "-device", "ide-hd,drive=disk,bus=ahci.0",
+        "-rtc", "base=localtime",
+        "-accel", "whpx,kernel-irqchip=off"
     )
 }

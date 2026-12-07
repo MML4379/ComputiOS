@@ -129,10 +129,12 @@ namespace gfx {
         }
     }
 
-    uint32 width()  { return g_fb.width; }
+    uint32 width() { return g_fb.width; }
     uint32 height() { return g_fb.height; }
-    uint32 pitch()  { return g_fb.pitch; }
-    bool ready()    { return g_ready; }
+    uint32 pitch() { return g_fb.pitch; }
+    uint64 phys_base() { return g_fb.phys_base; }
+    uint32 bpp() { return g_fb.bpp; }
+    bool ready() { return g_ready; }
 
     // Primitives (32bpp)
     static inline void put32(uint8* base, uint32 x, uint32 y, uint32 pitch, uint32 c) {

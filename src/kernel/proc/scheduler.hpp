@@ -29,6 +29,8 @@ namespace scheduler {
         uint64 kernel_stack_base;
         uint64 kernel_stack_top;
         uint64 saved_rsp;
+        uint64 mmap_next;
+        uint64 shm_next;
         FileDescriptor fds[MAX_FDS];
     };
 

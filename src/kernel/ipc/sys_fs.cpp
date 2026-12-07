@@ -161,3 +161,37 @@ extern "C" int64 sys_close(uint64 fd, uint64, uint64, uint64, uint64) {
     proc->fds[fd] = {};
     return 0;
 }
+
+extern "C" int64 sys_mkdir(uint64 path_ptr, uint64, uint64, uint64, uint64) {
+    char path[256] = {};
+    if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
+    return vfs::mkdir(path) ? 0 : -1;
+}
+
+extern "C" int64 sys_readdir(uint64 path_ptr, uint64 out_ptr, uint64 max_entries, uint64, uint64) {
+    char path[256] = {};
+    if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
+    if (max_entries == 0) return 0;
+    if (max_entries > 256) max_entries = 256;
+
+    size_t byte_len = (size_t)max_entries * sizeof(vfs::DirEntry);
+    if (!is_user_range(out_ptr, byte_len)) return -1;
+
+    auto* kbuf = (vfs::DirEntry*)kmalloc(byte_len);
+    if (!kbuf) return -1;
+
+    size_t count = 0;
+    bool ok = vfs::list_dir(path, kbuf, (size_t)max_entries, &count);
+    if (ok && count > 0) {
+        memcpy(reinterpret_cast<void*>(out_ptr), kbuf, count * sizeof(vfs::DirEntry));
+    }
+
+    kfree(kbuf);
+    return ok ? (int64)count : -1;
+}
+
+extern "C" int64 sys_unlink(uint64 path_ptr, uint64, uint64, uint64, uint64) {
+    char path[256] = {};
+    if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
+    return vfs::unlink(path) ? 0 : -1;
+}

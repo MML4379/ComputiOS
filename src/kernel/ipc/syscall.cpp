@@ -8,6 +8,22 @@ extern "C" int64 sys_read(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_close(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_spawn(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_wait(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_mkdir(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_readdir(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_unlink(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_mmap(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_munmap(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_fb_info(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_fb_map(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_input_poll(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_get_time(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_power(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_shm_create(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_shm_map(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ipc_send(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ipc_recv(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_getpid(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_yield(uint64, uint64, uint64, uint64, uint64);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -17,7 +33,23 @@ static syscall_fn table[SYS_MAX] = {
     sys_read,
     sys_close,
     sys_spawn,
-    sys_wait
+    sys_wait,
+    sys_mkdir,
+    sys_readdir,
+    sys_unlink,
+    sys_mmap,
+    sys_munmap,
+    sys_fb_info,
+    sys_fb_map,
+    sys_input_poll,
+    sys_get_time,
+    sys_power,
+    sys_shm_create,
+    sys_shm_map,
+    sys_ipc_send,
+    sys_ipc_recv,
+    sys_getpid,
+    sys_yield
 };
 
 extern "C" int64 syscall_dispatch(uint64 num, uint64 a, uint64 b, uint64 c, uint64 d, uint64 e) {

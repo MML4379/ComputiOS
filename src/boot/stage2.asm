@@ -2,13 +2,13 @@
 
 [org 0x8000]
 
-KERNEL_LBA_START equ 33           ; where Makefile dd's kernel.bin
-KERNEL_SECTOR_COUNT equ 128          ; 128 * 512 = 64 KiB max kernel size
+KERNEL_LBA_START equ 33 ; where Makefile dd's kernel.bin
+KERNEL_SECTOR_COUNT equ 128 ; 128 * 512 = 64 KiB max kernel size
 
-KERNEL_LOAD_REAL equ 0x00010000   ; where BIOS loads kernel (real mode)
-KERNEL_PHYS equ 0x00100000   ; final kernel location (identity-mapped)
+KERNEL_LOAD_REAL equ 0x00010000 ; where BIOS loads kernel (real mode)
+KERNEL_PHYS equ 0x00100000 ; final kernel location (identity-mapped)
 
-KERNEL_DWORD_COUNT equ (KERNEL_SECTOR_COUNT * 512) / 4   ; for rep movsd
+KERNEL_DWORD_COUNT equ (KERNEL_SECTOR_COUNT * 512) / 4 ; for rep movsd
 
 E820_BUFFER_SEG equ 0x9000
 E820_ENTRY_SIZE equ 20
@@ -40,7 +40,7 @@ start_stage2:
     int 0x13
     jc kernel_disk_error
 
-    call vbe_set_1280x720x32
+    call vbe_set_best_mode
 
     call collect_e820
 
@@ -54,133 +54,162 @@ start_stage2:
     jmp 0x08:protected_mode_entry
 
 ; set VBE mode
-vbe_set_1280x720x32:
+vbe_best_mode: dw 0xFFFF
+vbe_best_rank: dw 0
+
+; it's about damn time we make it set a best mode. 720p isn't good enough for crab rave in my opinion.
+vbe_set_best_mode:
     pusha
     push ds
     push es
 
-    ; ES:DI -> VBE Controller Info block (must be in real mode memory)
+    mov word [cs:vbe_best_mode], 0xFFFF
+    mov word [cs:vbe_best_rank], 0
+
     mov ax, VBE_CTRL_PHYS >> 4
     mov es, ax
     xor di, di
-
-    ; Must put 'VBE2' signature to request VBE 2.0+ info
-    mov dword [es:di], 0x32454256   ; 'VBE2'
+    mov dword [es:di], 0x32454256    ; 'VBE2'
 
     mov ax, 0x4F00
     int 0x10
     cmp ax, 0x004F
     jne .fail
 
-    ; ModeList pointer is at offset 0x0E (far ptr: seg:off)
-    mov bx, [es:di + 0x0E]          ; offset
-    mov cx, [es:di + 0x10]          ; segment
-
+    mov bx, [es:di + 0x0E]           ; ModeList offset
+    mov cx, [es:di + 0x10]           ; ModeList segment
     mov ds, cx
     mov si, bx
 
 .next_mode:
-    lodsw                            ; AX = mode
+    lodsw                            ; AX = mode number
     cmp ax, 0xFFFF
-    je .fail
+    je .apply_best
 
-    push ax                          ; save mode
+    push ax
+    mov cx, ax                       ; CX = mode for 0x4F01
 
-    ; Get ModeInfo into ES:DI at VBE_MODE_PHYS
     mov ax, VBE_MODE_PHYS >> 4
     mov es, ax
     xor di, di
-
-    push bp
-    mov bp, sp
-    mov cx, [bp+2]                   ; CX = mode (from stack)
-    pop bp
     mov ax, 0x4F01
     int 0x10
     cmp ax, 0x004F
     jne .pop_and_continue
 
-    ; Check ModeAttributes: supported + graphics + LFB
+    ; Supported + LFB + 32bpp + Direct Color
     mov ax, [es:di + 0x00]
-    test ax, 1                        ; bit0 supported
+    test ax, 1
     jz .pop_and_continue
-    test ax, (1 << 7)                 ; bit7 LFB available
+    test ax, (1 << 7)
     jz .pop_and_continue
-
-    ; Check bpp at offset 0x19
-    mov al, [es:di + 0x19]
-    cmp al, 32
+    cmp byte [es:di + 0x19], 32
+    jne .pop_and_continue
+    cmp byte [es:di + 0x1B], 6
     jne .pop_and_continue
 
-    ; Check memory model at 0x1B = 6 (Direct Color)
-    mov al, [es:di + 0x1B]
-    cmp al, 6
-    jne .pop_and_continue
+    ; Score resolution against priority list (highest wins)
+    mov ax, [es:di + 0x12]           ; XRes
+    mov bx, [es:di + 0x14]           ; YRes
+    xor dx, dx
 
-    ; Check resolution X (0x12), Y (0x14)
-    mov ax, [es:di + 0x12]
+    cmp ax, 1920
+    jne .chk_1600
+    cmp bx, 1080
+    jne .chk_1600
+    mov dx, 5
+    jmp .rank_done
+
+.chk_1600:
+    cmp ax, 1600
+    jne .chk_1440
+    cmp bx, 900
+    jne .chk_1440
+    mov dx, 4
+    jmp .rank_done
+
+.chk_1440:
+    cmp ax, 1440
+    jne .chk_1280
+    cmp bx, 900
+    jne .chk_1280
+    mov dx, 3
+    jmp .rank_done
+
+.chk_1280:
     cmp ax, 1280
-    jne .pop_and_continue
+    jne .chk_1024
+    cmp bx, 720
+    jne .chk_1024
+    mov dx, 2
+    jmp .rank_done
 
-    mov ax, [es:di + 0x14]
-    cmp ax, 720
-    jne .pop_and_continue
+.chk_1024:
+    cmp ax, 1024
+    jne .rank_done
+    cmp bx, 768
+    jne .rank_done
+    mov dx, 1
 
-    ; Found a match! Set mode with LFB bit (bit14 in BX)
-    pop ax                            ; AX = mode
-    mov bx, ax
-    or  bx, 0x4000                    ; request linear framebuffer
-    mov ax, 0x4F02
-    int 0x10
-    cmp ax, 0x004F
-    jne .fail
+.rank_done:
+    cmp dx, [cs:vbe_best_rank]
+    jbe .pop_and_continue
 
-    ; Write FramebufferInfo to FB_INFO_PHYS
-    ; ModeInfo fields:
-    ; BytesPerScanLine @ 0x10 (uint16)
-    ; XRes @ 0x12 (uint16)
-    ; YRes @ 0x14 (uint16)
-    ; PhysBasePtr @ 0x28 (uint32)
-    ; BPP @ 0x19 (uint8)
-
-    mov ax, FB_INFO_PHYS >> 4
-    mov ds, ax
-    xor si, si                        ; DS:SI points to FB_INFO_PHYS
-
-    ; phys_base (uint64) - store low dword, high dword = 0
-    mov eax, [es:di + 0x28]
-    mov [ds:si + 0], eax
-    mov dword [ds:si + 4], 0
-
-    ; width (uint32)
-    movzx eax, word [es:di + 0x12]
-    mov [ds:si + 8], eax
-
-    ; height (uint32)
-    movzx eax, word [es:di + 0x14]
-    mov [ds:si + 12], eax
-
-    ; pitch (uint32)
-    movzx eax, word [es:di + 0x10]
-    mov [ds:si + 16], eax
-
-    ; bpp (uint32)
-    movzx eax, byte [es:di + 0x19]
-    mov [ds:si + 20], eax
-
-    ; format (uint32)
-    mov dword [ds:si + 24], 0
-
-    jmp .ok
+    mov [cs:vbe_best_rank], dx
+    pop ax
+    mov [cs:vbe_best_mode], ax
+    jmp .next_mode
 
 .pop_and_continue:
     pop ax
     jmp .next_mode
 
+.apply_best:
+    mov cx, [cs:vbe_best_mode]
+    cmp cx, 0xFFFF
+    je .fail
+
+    ; Reload ModeInfo for the winning mode
+    mov ax, VBE_MODE_PHYS >> 4
+    mov es, ax
+    xor di, di
+    mov ax, 0x4F01
+    int 0x10
+    cmp ax, 0x004F
+    jne .fail
+
+    ; Set mode with LFB enabled (bit 14)
+    mov bx, cx
+    or  bx, 0x4000
+    mov ax, 0x4F02
+    int 0x10
+    cmp ax, 0x004F
+    jne .fail
+
+    ; Populate FramebufferInfo at FB_INFO_PHYS
+    mov ax, FB_INFO_PHYS >> 4
+    mov ds, ax
+    xor si, si
+
+    mov eax, [es:di + 0x28]
+    mov [ds:si + 0], eax
+    mov dword [ds:si + 4], 0
+
+    movzx eax, word [es:di + 0x12]
+    mov [ds:si + 8], eax
+
+    movzx eax, word [es:di + 0x14]
+    mov [ds:si + 12], eax
+
+    movzx eax, word [es:di + 0x10]
+    mov [ds:si + 16], eax
+
+    movzx eax, byte [es:di + 0x19]
+    mov [ds:si + 20], eax
+
+    mov dword [ds:si + 24], 0
+
 .fail:
-    ; If VBE fails, you can keep text mode and still boot.
-    ; For debugging, you might want to print something, but keep it simple.
-.ok:
     pop es
     pop ds
     popa

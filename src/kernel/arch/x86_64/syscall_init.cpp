@@ -10,7 +10,7 @@ extern "C" void syscall_init() {
 
     uint64 star =
         ((uint64)0x08 << 32) |
-        ((uint64)0x10 << 48);
+        ((uint64)0x13 << 48);
 
     wrmsr(MSR_STAR, star);
     wrmsr(MSR_LSTAR, (uint64)syscall_entry);

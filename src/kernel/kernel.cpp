@@ -121,19 +121,8 @@ extern "C" void kernel_main() {
     }
 
     vfs::init();
-    if (cpfs::mount(0, 2048, "1:/")) {
-        const char* msg = "CPFS WAL commit OK!";
-        if (vfs::write_file("1:/etc/boot.txt", msg, 19)) {
-            char readback[32] = {};
-            size_t got = 0;
-            if (vfs::read_file("1:/etc/boot.txt", readback, sizeof(readback) - 1, &got)) {
-                kprintf("VFS: readback '1:/etc/boot.txt' (%u bytes): %s\n", (uint32)got, readback);
-            }
-        } else {
-            kputs("VFS: write_file failed!");
-        }
-
-        elf::spawn("1:/bin/test_app.elf");
+    if (!cpfs::mount(0, 2048, "1:/")) {
+        kputs("CPOSKRNL: Failed to mount root volume '1:/'!");
     }
 
     // 8. Graphics & Window Manager
@@ -143,33 +132,8 @@ extern "C" void kernel_main() {
     }
     gfx::enable_double_buffer(true);
 
-    wm::init();
+    elf::spawn("1:/cpos/system/login.elf");
 
-    wm::add_window({
-        { 100, 90, 420, 240 },
-        "Welcome to ComputiOS",
-        gfx::Color::rgb(28, 32, 42),
-        true,
-        [](const gfx::Rect& c) {
-            gfx::draw_text(c.x + 12, c.y + 12, "ComputiOS 1.00.0 (64-bit)", gfx::Color::rgb(130, 190, 255));
-            gfx::draw_text(c.x + 12, c.y + 36, "Drag this titlebar with the mouse!", gfx::Color::rgb(220, 225, 235));
-            gfx::draw_text(c.x + 12, c.y + 58, "Click [x] to close a window.", gfx::Color::rgb(170, 175, 190));
-        }
-    });
-
-    wm::add_window({
-        { 460, 180, 360, 200 },
-        "System Info",
-        gfx::Color::rgb(24, 28, 36),
-        true,
-        [](const gfx::Rect& c) {
-            gfx::draw_text(c.x + 12, c.y + 12, "CPU: 64-bit Processor", gfx::Color::rgb(220, 225, 235));
-            gfx::draw_text(c.x + 12, c.y + 32, "System Volume: 1:/", gfx::Color::rgb(220, 225, 235));
-            gfx::draw_text(c.x + 12, c.y + 52, "Version: 1.00.0", gfx::Color::rgb(220, 225, 235));
-        }
-    });
-
-    wm::render();
     gfx::present();
 
     // 9. Interrupts on
@@ -178,10 +142,6 @@ extern "C" void kernel_main() {
 
     // 10. Main Event Loop
     for (;;) {
-        if (wm::update()) {
-            wm::render();
-            gfx::present();
-        }
         scheduler::reap();
         asm volatile("hlt");
     }

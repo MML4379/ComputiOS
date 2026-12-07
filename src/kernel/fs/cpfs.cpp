@@ -7,6 +7,12 @@
 #include <mm/heap.hpp>
 
 namespace cpfs {
+    static constexpr uint32 INODES_PER_BLK = BLOCK_SIZE / sizeof(Inode); // 16
+    static constexpr uint32 DIRENTS_PER_BLK = BLOCK_SIZE / sizeof(DirEntry); // 16
+    static constexpr uint32 EXTENTS_PER_BLK = BLOCK_SIZE / sizeof(Extent); // 256
+    static constexpr uint32 MAX_EXTENTS = 8 + EXTENTS_PER_BLK; // 264
+    static constexpr uint32 BITS_PER_BLK = BLOCK_SIZE * 8; // 32768
+
     struct Volume {
         uint32 disk_idx;
         uint64 start_lba;
@@ -46,13 +52,12 @@ namespace cpfs {
         return ahci::write_sectors(vol->disk_idx, lba, SECTORS_PER_BLK, buf);
     }
 
-    // --- WAL Journal Engine ---
+    // Ordered Metadata WAL
 
     struct Txn {
         Volume* vol;
         uint8* hdr_blk;
         JournalHeader* hdr;
-        uint32 hash;
     };
 
     static bool apply_journal(const Volume* vol, const JournalHeader* hdr) {
@@ -72,7 +77,7 @@ namespace cpfs {
     }
 
     static bool txn_begin(Txn& tx, Volume* vol) {
-        tx.vol     = vol;
+        tx.vol = vol;
         tx.hdr_blk = (uint8*)kmalloc(BLOCK_SIZE);
         if (!tx.hdr_blk) return false;
 
@@ -83,11 +88,30 @@ namespace cpfs {
         tx.hdr->magic[2] = 'J';
         tx.hdr->magic[3] = 'L';
         tx.hdr->seq = vol->sb.journal_seq + 1;
-        tx.hash = 2166136261u;
         return true;
     }
 
-    static bool txn_add_block(Txn& tx, uint64 target_block, const void* data) {
+    static int txn_find_slot(const Txn& tx, uint64 target_block) {
+        for (uint32 i = 0; i < tx.hdr->block_count; i++) {
+            if (tx.hdr->target_blocks[i] == target_block) return (int)i;
+        }
+        return -1;
+    }
+
+    static bool txn_read_block(const Txn& tx, uint64 target_block, void* buf) {
+        int slot = txn_find_slot(tx, target_block);
+        if (slot >= 0) {
+            return read_block(tx.vol, tx.vol->sb.journal_start + 1 + (uint64)slot, buf);
+        }
+        return read_block(tx.vol, target_block, buf);
+    }
+
+    static bool txn_write_block(Txn& tx, uint64 target_block, const void* data) {
+        int slot = txn_find_slot(tx, target_block);
+        if (slot >= 0) {
+            return write_block(tx.vol, tx.vol->sb.journal_start + 1 + (uint64)slot, data);
+        }
+
         uint32 max_slots = (uint32)(tx.vol->sb.journal_blocks - 1);
         if (max_slots > MAX_TXN_BLOCKS) max_slots = MAX_TXN_BLOCKS;
         if (tx.hdr->block_count >= max_slots) return false;
@@ -96,34 +120,9 @@ namespace cpfs {
         if (!write_block(tx.vol, tx.vol->sb.journal_start + 1 + idx, data)) {
             return false;
         }
-
         tx.hdr->target_blocks[idx] = target_block;
-        tx.hash = fnv1a_update(tx.hash, &target_block, sizeof(target_block));
-        tx.hash = fnv1a_update(tx.hash, data, BLOCK_SIZE);
         tx.hdr->block_count++;
         return true;
-    }
-
-    static bool txn_commit(Txn& tx) {
-        // Write committed header to WAL (atomic commit point)
-        tx.hdr->checksum  = tx.hash;
-        tx.hdr->committed = 1;
-        if (!write_block(tx.vol, tx.vol->sb.journal_start, tx.hdr_blk)) {
-            kfree(tx.hdr_blk);
-            return false;
-        }
-
-        // Checkpoint all journaled blocks to their real locations
-        if (!apply_journal(tx.vol, tx.hdr)) {
-            kfree(tx.hdr_blk);
-            return false;
-        }
-
-        // Clear committed flag in WAL header
-        tx.hdr->committed = 0;
-        bool ok = write_block(tx.vol, tx.vol->sb.journal_start, tx.hdr_blk);
-        kfree(tx.hdr_blk);
-        return ok;
     }
 
     static void txn_abort(Txn& tx) {
@@ -131,6 +130,62 @@ namespace cpfs {
             kfree(tx.hdr_blk);
             tx.hdr_blk = nullptr;
         }
+    }
+
+    static bool txn_commit(Txn& tx) {
+        // Stage updated superblock (Block 0)
+        Superblock new_sb = tx.vol->sb;
+        new_sb.journal_seq = tx.hdr->seq;
+        new_sb.flags &= ~FLAG_DIRTY;
+
+        uint8* scratch = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!scratch) {
+            txn_abort(tx);
+            return false;
+        }
+
+        memset(scratch, 0, BLOCK_SIZE);
+        memcpy(scratch, &new_sb, sizeof(Superblock));
+        if (!txn_write_block(tx, 0, scratch)) {
+            kfree(scratch);
+            txn_abort(tx);
+            return false;
+        }
+
+        // Compute FNV-1a checksum across all staged blocks
+        uint32 hash = 2166136261u;
+        for (uint32 i = 0; i < tx.hdr->block_count; i++) {
+            if (!read_block(tx.vol, tx.vol->sb.journal_start + 1 + i, scratch)) {
+                kfree(scratch);
+                txn_abort(tx);
+                return false;
+            }
+            hash = fnv1a_update(hash, &tx.hdr->target_blocks[i], sizeof(uint64));
+            hash = fnv1a_update(hash, scratch, BLOCK_SIZE);
+        }
+        kfree(scratch);
+
+        // Atomic commit point in WAL header
+        tx.hdr->checksum  = hash;
+        tx.hdr->committed = 1;
+        if (!write_block(tx.vol, tx.vol->sb.journal_start, tx.hdr_blk)) {
+            txn_abort(tx);
+            return false;
+        }
+
+        // Checkpoint to real metadata blocks
+        if (!apply_journal(tx.vol, tx.hdr)) {
+            txn_abort(tx);
+            return false;
+        }
+
+        // Clear committed flag
+        tx.hdr->committed = 0;
+        bool ok = write_block(tx.vol, tx.vol->sb.journal_start, tx.hdr_blk);
+        txn_abort(tx);
+
+        if (ok) tx.vol->sb = new_sb;
+        return ok;
     }
 
     static void replay_journal_if_needed(Volume* vol) {
@@ -152,7 +207,6 @@ namespace cpfs {
             return;
         }
 
-        // Verify checksum across all journaled payload blocks
         uint8* scratch = (uint8*)kmalloc(BLOCK_SIZE);
         if (!scratch) {
             kfree(hdr_blk);
@@ -175,7 +229,6 @@ namespace cpfs {
             kprintf("CPFS: replaying journal txn seq=%u (%u blocks)\n",
                     (uint32)hdr->seq, hdr->block_count);
             if (apply_journal(vol, hdr)) {
-                // Reload superblock in case Block 0 was part of the replayed transaction
                 uint8* sb_blk = (uint8*)kmalloc(BLOCK_SIZE);
                 if (sb_blk) {
                     if (read_block(vol, 0, sb_blk)) {
@@ -193,28 +246,239 @@ namespace cpfs {
         kfree(hdr_blk);
     }
 
-    // --- File Lookup & Operations ---
+    // Block Bitmap Helpers
 
-    static bool find_entry(const Volume* vol, const char* rel_path, Entry* out, uint32* out_idx = nullptr) {
-        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
-        if (!blk) return false;
+    static bool bitmap_set_range(Txn& tx, uint64 start_blk, uint64 count, bool used) {
+        if (count == 0) return true;
+        uint8* bmp = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!bmp) return false;
 
-        constexpr uint32 entries_per_blk = BLOCK_SIZE / sizeof(Entry);
-        uint32 checked = 0;
-
-        for (uint64 b = 0; b < vol->sb.table_blocks && checked < vol->sb.entry_count; b++) {
-            if (!read_block(vol, vol->sb.table_start + b, blk)) {
-                kfree(blk);
+        uint64 cur_bmp_blk = ~0ULL;
+        for (uint64 i = 0; i < count; i++) {
+            uint64 b = start_blk + i;
+            if (b >= tx.vol->sb.total_blocks) {
+                kfree(bmp);
                 return false;
             }
 
-            Entry* entries = reinterpret_cast<Entry*>(blk);
-            for (uint32 i = 0; i < entries_per_blk && checked < vol->sb.entry_count; i++, checked++) {
-                if (str_eq(entries[i].path, rel_path)) {
-                    if (out) *out = entries[i];
-                    if (out_idx) *out_idx = checked;
+            uint64 bmp_blk = tx.vol->sb.bitmap_start + (b / BITS_PER_BLK);
+            uint32 bit     = (uint32)(b % BITS_PER_BLK);
+
+            if (bmp_blk != cur_bmp_blk) {
+                if (cur_bmp_blk != ~0ULL && !txn_write_block(tx, cur_bmp_blk, bmp)) {
+                    kfree(bmp);
+                    return false;
+                }
+                if (!txn_read_block(tx, bmp_blk, bmp)) {
+                    kfree(bmp);
+                    return false;
+                }
+                cur_bmp_blk = bmp_blk;
+            }
+
+            if (used) bmp[bit / 8] |=  (uint8)(1u << (bit % 8));
+            else bmp[bit / 8] &= (uint8)~(1u << (bit % 8));
+        }
+
+        bool ok = (cur_bmp_blk == ~0ULL) ? true : txn_write_block(tx, cur_bmp_blk, bmp);
+        kfree(bmp);
+        return ok;
+    }
+
+    // Allocates up to `want` contiguous free blocks starting >= data_start
+    static bool bitmap_alloc_run(Txn& tx, uint64 want, uint64* out_start, uint64* out_got) {
+        uint8* bmp = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!bmp) return false;
+
+        uint64 run_start = 0;
+        uint64 run_len = 0;
+        uint64 cur_bmp_blk = ~0ULL;
+
+        for (uint64 b = tx.vol->sb.data_start; b < tx.vol->sb.total_blocks; b++) {
+            uint64 bmp_blk = tx.vol->sb.bitmap_start + (b / BITS_PER_BLK);
+            uint32 bit = (uint32)(b % BITS_PER_BLK);
+
+            if (bmp_blk != cur_bmp_blk) {
+                if (!txn_read_block(tx, bmp_blk, bmp)) {
+                    kfree(bmp);
+                    return false;
+                }
+                cur_bmp_blk = bmp_blk;
+            }
+
+            bool is_used = (bmp[bit / 8] & (1u << (bit % 8))) != 0;
+            if (!is_used) {
+                if (run_len == 0) run_start = b;
+                run_len++;
+                if (run_len == want) break;
+            } else if (run_len > 0) {
+                // Stop at the first contiguous run we found
+                break;
+            }
+        }
+
+        kfree(bmp);
+        if (run_len == 0) return false;
+        if (!bitmap_set_range(tx, run_start, run_len, true)) return false;
+
+        *out_start = run_start;
+        *out_got   = run_len;
+        return true;
+    }
+
+    // Inode and extent helpers
+
+    static bool read_inode(const Volume* vol, const Txn* tx, uint32 inode_id, Inode* out) {
+        if (inode_id == 0 || inode_id >= vol->sb.inode_blocks * INODES_PER_BLK) return false;
+        uint64 blk_idx = vol->sb.inode_start + (inode_id / INODES_PER_BLK);
+        uint32 slot = inode_id % INODES_PER_BLK;
+
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return false;
+
+        bool ok = tx ? txn_read_block(*tx, blk_idx, blk) : read_block(vol, blk_idx, blk);
+        if (ok) *out = reinterpret_cast<Inode*>(blk)[slot];
+
+        kfree(blk);
+        return ok;
+    }
+
+    static bool write_inode(Txn& tx, const Inode& ino) {
+        if (ino.id == 0 || ino.id >= tx.vol->sb.inode_blocks * INODES_PER_BLK) return false;
+        uint64 blk_idx = tx.vol->sb.inode_start + (ino.id / INODES_PER_BLK);
+        uint32 slot = ino.id % INODES_PER_BLK;
+
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return false;
+
+        bool ok = txn_read_block(tx, blk_idx, blk);
+        if (ok) {
+            reinterpret_cast<Inode*>(blk)[slot] = ino;
+            ok = txn_write_block(tx, blk_idx, blk);
+        }
+
+        kfree(blk);
+        return ok;
+    }
+
+    static uint32 alloc_inode(Txn& tx) {
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return 0;
+
+        for (uint64 b = 0; b < tx.vol->sb.inode_blocks; b++) {
+            if (!txn_read_block(tx, tx.vol->sb.inode_start + b, blk)) {
+                kfree(blk);
+                return 0;
+            }
+            Inode* inodes = reinterpret_cast<Inode*>(blk);
+            for (uint32 i = 0; i < INODES_PER_BLK; i++) {
+                uint32 id = (uint32)(b * INODES_PER_BLK + i);
+                if (id == 0) continue; // inode 0 reserved
+                if (inodes[i].type == TYPE_FREE) {
                     kfree(blk);
-                    return true;
+                    return id;
+                }
+            }
+        }
+
+        kfree(blk);
+        return 0;
+    }
+
+    static bool get_extent(const Volume* vol, const Txn* tx, const Inode& ino, uint32 idx, Extent* out) {
+        if (idx >= ino.extent_count) return false;
+        if (idx < 8) {
+            *out = ino.direct[idx];
+            return true;
+        }
+        if (ino.indirect_block == 0) return false;
+
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return false;
+
+        bool ok = tx ? txn_read_block(*tx, ino.indirect_block, blk)
+                     : read_block(vol, ino.indirect_block, blk);
+        if (ok) *out = reinterpret_cast<Extent*>(blk)[idx - 8];
+
+        kfree(blk);
+        return ok;
+    }
+
+    static bool append_extent(Txn& tx, Inode& ino, Extent ext) {
+        if (ino.extent_count >= MAX_EXTENTS) return false;
+
+        if (ino.extent_count < 8) {
+            ino.direct[ino.extent_count++] = ext;
+            return true;
+        }
+
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return false;
+
+        if (ino.indirect_block == 0) {
+            uint64 ind_blk = 0, got = 0;
+            if (!bitmap_alloc_run(tx, 1, &ind_blk, &got)) {
+                kfree(blk);
+                return false;
+            }
+            ino.indirect_block = ind_blk;
+            memset(blk, 0, BLOCK_SIZE);
+        } else if (!txn_read_block(tx, ino.indirect_block, blk)) {
+            kfree(blk);
+            return false;
+        }
+
+        reinterpret_cast<Extent*>(blk)[ino.extent_count - 8] = ext;
+        ino.extent_count++;
+
+        bool ok = txn_write_block(tx, ino.indirect_block, blk);
+        kfree(blk);
+        return ok;
+    }
+
+    static bool free_inode_data(Txn& tx, Inode& ino) {
+        for (uint32 i = 0; i < ino.extent_count; i++) {
+            Extent ext{};
+            if (!get_extent(tx.vol, &tx, ino, i, &ext)) return false;
+            if (!bitmap_set_range(tx, ext.start_block, ext.block_count, false)) return false;
+        }
+        if (ino.indirect_block != 0) {
+            if (!bitmap_set_range(tx, ino.indirect_block, 1, false)) return false;
+            ino.indirect_block = 0;
+        }
+        ino.extent_count = 0;
+        ino.size_bytes = 0;
+        memset(ino.direct, 0, sizeof(ino.direct));
+        return true;
+    }
+
+    // Directory and Path Resolution
+
+    static bool dir_lookup(const Volume* vol, const Txn* tx, const Inode& dir, const char* name, uint32* out_inode) {
+        if (dir.type != TYPE_DIR) return false;
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return false;
+
+        for (uint32 e = 0; e < dir.extent_count; e++) {
+            Extent ext{};
+            if (!get_extent(vol, tx, dir, e, &ext)) {
+                kfree(blk);
+                return false;
+            }
+            for (uint32 b = 0; b < ext.block_count; b++) {
+                uint64 blk_idx = ext.start_block + b;
+                bool ok = tx ? txn_read_block(*tx, blk_idx, blk) : read_block(vol, blk_idx, blk);
+                if (!ok) {
+                    kfree(blk);
+                    return false;
+                }
+                DirEntry* ents = reinterpret_cast<DirEntry*>(blk);
+                for (uint32 i = 0; i < DIRENTS_PER_BLK; i++) {
+                    if (ents[i].inode_id != 0 && str_eq(ents[i].name, name)) {
+                        *out_inode = ents[i].inode_id;
+                        kfree(blk);
+                        return true;
+                    }
                 }
             }
         }
@@ -223,61 +487,240 @@ namespace cpfs {
         return false;
     }
 
-    static uint64 find_next_free_block(const Volume* vol) {
-        uint64 next_free = vol->sb.data_start;
+    static bool resolve_path(const Volume* vol, const Txn* tx, const char* rel_path, uint32* out_inode) {
+        uint32 cur_id = vol->sb.root_inode;
+        if (!rel_path || rel_path[0] == '\0') {
+            *out_inode = cur_id;
+            return true;
+        }
+
+        const char* p = rel_path;
+        char comp[248];
+
+        while (*p) {
+            while (*p == '/') p++;
+            if (*p == '\0') break;
+
+            size_t len = 0;
+            while (p[len] && p[len] != '/') {
+                if (len >= sizeof(comp) - 1) return false;
+                comp[len] = p[len];
+                len++;
+            }
+            comp[len] = '\0';
+            p += len;
+
+            Inode dir{};
+            if (!read_inode(vol, tx, cur_id, &dir) || dir.type != TYPE_DIR) return false;
+            if (!dir_lookup(vol, tx, dir, comp, &cur_id)) return false;
+        }
+
+        *out_inode = cur_id;
+        return true;
+    }
+
+    static bool split_parent_and_name(const char* rel_path, char* parent_out, size_t parent_max,
+                                      char* name_out, size_t name_max) {
+        if (!rel_path) return false;
+        while (*rel_path == '/') rel_path++;
+        size_t len = str_len(rel_path);
+        while (len > 0 && rel_path[len - 1] == '/') len--;
+        if (len == 0) return false;
+
+        int last_slash = -1;
+        for (size_t i = 0; i < len; i++) {
+            if (rel_path[i] == '/') last_slash = (int)i;
+        }
+
+        if (last_slash < 0) {
+            parent_out[0] = '\0';
+            if (len >= name_max) return false;
+            memcpy(name_out, rel_path, len);
+            name_out[len] = '\0';
+            return true;
+        }
+
+        size_t plen = (size_t)last_slash;
+        size_t nlen = len - plen - 1;
+        if (plen >= parent_max || nlen == 0 || nlen >= name_max) return false;
+
+        memcpy(parent_out, rel_path, plen);
+        parent_out[plen] = '\0';
+        memcpy(name_out, rel_path + last_slash + 1, nlen);
+        name_out[nlen] = '\0';
+        return true;
+    }
+
+    static bool dir_add_entry(Txn& tx, Inode& dir, uint32 child_id, uint16 child_type, const char* name) {
+        size_t nlen = str_len(name);
+        if (nlen == 0 || nlen >= 248) return false;
+
         uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
-        if (!blk) return next_free;
+        if (!blk) return false;
 
-        constexpr uint32 entries_per_blk = BLOCK_SIZE / sizeof(Entry);
-        uint32 checked = 0;
+        // Look for an unused slot in existing directory blocks
+        for (uint32 e = 0; e < dir.extent_count; e++) {
+            Extent ext{};
+            if (!get_extent(tx.vol, &tx, dir, e, &ext)) {
+                kfree(blk);
+                return false;
+            }
+            for (uint32 b = 0; b < ext.block_count; b++) {
+                uint64 blk_idx = ext.start_block + b;
+                if (!txn_read_block(tx, blk_idx, blk)) {
+                    kfree(blk);
+                    return false;
+                }
+                DirEntry* ents = reinterpret_cast<DirEntry*>(blk);
+                for (uint32 i = 0; i < DIRENTS_PER_BLK; i++) {
+                    if (ents[i].inode_id == 0) {
+                        memset(&ents[i], 0, sizeof(DirEntry));
+                        ents[i].inode_id = child_id;
+                        ents[i].type     = child_type;
+                        ents[i].name_len = (uint16)nlen;
+                        memcpy(ents[i].name, name, nlen);
+                        bool ok = txn_write_block(tx, blk_idx, blk);
+                        kfree(blk);
+                        return ok;
+                    }
+                }
+            }
+        }
 
-        for (uint64 b = 0; b < vol->sb.table_blocks && checked < vol->sb.entry_count; b++) {
-            if (!read_block(vol, vol->sb.table_start + b, blk)) break;
-            Entry* entries = reinterpret_cast<Entry*>(blk);
-            for (uint32 i = 0; i < entries_per_blk && checked < vol->sb.entry_count; i++, checked++) {
-                uint64 blks = (entries[i].size_bytes + BLOCK_SIZE - 1) / BLOCK_SIZE;
-                uint64 end  = entries[i].start_block + blks;
-                if (end > next_free) next_free = end;
+        // No free slot: allocate a new directory block
+        uint64 new_blk = 0, got = 0;
+        if (!bitmap_alloc_run(tx, 1, &new_blk, &got)) {
+            kfree(blk);
+            return false;
+        }
+
+        memset(blk, 0, BLOCK_SIZE);
+        DirEntry* ents = reinterpret_cast<DirEntry*>(blk);
+        ents[0].inode_id = child_id;
+        ents[0].type     = child_type;
+        ents[0].name_len = (uint16)nlen;
+        memcpy(ents[0].name, name, nlen);
+
+        bool ok = txn_write_block(tx, new_blk, blk) &&
+                  append_extent(tx, dir, Extent{ new_blk, 1, 0 });
+        kfree(blk);
+        if (!ok) return false;
+
+        dir.size_bytes += BLOCK_SIZE;
+        return write_inode(tx, dir);
+    }
+
+    static bool dir_remove_entry(Txn& tx, const Inode& dir, const char* name, uint32* out_removed_id) {
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return false;
+
+        for (uint32 e = 0; e < dir.extent_count; e++) {
+            Extent ext{};
+            if (!get_extent(tx.vol, &tx, dir, e, &ext)) {
+                kfree(blk);
+                return false;
+            }
+            for (uint32 b = 0; b < ext.block_count; b++) {
+                uint64 blk_idx = ext.start_block + b;
+                if (!txn_read_block(tx, blk_idx, blk)) {
+                    kfree(blk);
+                    return false;
+                }
+                DirEntry* ents = reinterpret_cast<DirEntry*>(blk);
+                for (uint32 i = 0; i < DIRENTS_PER_BLK; i++) {
+                    if (ents[i].inode_id != 0 && str_eq(ents[i].name, name)) {
+                        *out_removed_id = ents[i].inode_id;
+                        memset(&ents[i], 0, sizeof(DirEntry));
+                        bool ok = txn_write_block(tx, blk_idx, blk);
+                        kfree(blk);
+                        return ok;
+                    }
+                }
             }
         }
 
         kfree(blk);
-        return next_free;
+        return false;
     }
+
+    static bool dir_is_empty(const Volume* vol, const Txn* tx, const Inode& dir) {
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return false;
+
+        for (uint32 e = 0; e < dir.extent_count; e++) {
+            Extent ext{};
+            if (!get_extent(vol, tx, dir, e, &ext)) {
+                kfree(blk);
+                return false;
+            }
+            for (uint32 b = 0; b < ext.block_count; b++) {
+                uint64 blk_idx = ext.start_block + b;
+                bool ok = tx ? txn_read_block(*tx, blk_idx, blk) : read_block(vol, blk_idx, blk);
+                if (!ok) {
+                    kfree(blk);
+                    return false;
+                }
+                DirEntry* ents = reinterpret_cast<DirEntry*>(blk);
+                for (uint32 i = 0; i < DIRENTS_PER_BLK; i++) {
+                    if (ents[i].inode_id != 0) {
+                        kfree(blk);
+                        return false;
+                    }
+                }
+            }
+        }
+
+        kfree(blk);
+        return true;
+    }
+
+    // VFS callbacks
 
     static bool cpfs_stat(void* ctx, const char* rel_path, vfs::FileInfo* out) {
         auto* vol = reinterpret_cast<Volume*>(ctx);
-        Entry e{};
-        if (!find_entry(vol, rel_path, &e)) return false;
+        uint32 ino_id = 0;
+        if (!resolve_path(vol, nullptr, rel_path, &ino_id)) return false;
+
+        Inode ino{};
+        if (!read_inode(vol, nullptr, ino_id, &ino)) return false;
         if (out) {
-            out->size  = e.size_bytes;
-            out->flags = e.flags;
+            out->size = ino.size_bytes;
+            out->flags = ino.type;
         }
         return true;
     }
 
     static bool cpfs_read_file(void* ctx, const char* rel_path, void* buf, size_t max_bytes, size_t* out_read) {
         auto* vol = reinterpret_cast<Volume*>(ctx);
-        Entry e{};
-        if (!find_entry(vol, rel_path, &e)) return false;
+        uint32 ino_id = 0;
+        if (!resolve_path(vol, nullptr, rel_path, &ino_id)) return false;
 
-        size_t to_read = (e.size_bytes < max_bytes) ? (size_t)e.size_bytes : max_bytes;
+        Inode ino{};
+        if (!read_inode(vol, nullptr, ino_id, &ino) || ino.type != TYPE_FILE) return false;
+
+        size_t to_read = (ino.size_bytes < max_bytes) ? (size_t)ino.size_bytes : max_bytes;
         uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
         if (!blk) return false;
 
         uint8* dst = reinterpret_cast<uint8*>(buf);
         size_t copied = 0;
-        uint64 cur_blk = e.start_block;
 
-        while (copied < to_read) {
-            if (!read_block(vol, cur_blk, blk)) {
+        for (uint32 e = 0; e < ino.extent_count && copied < to_read; e++) {
+            Extent ext{};
+            if (!get_extent(vol, nullptr, ino, e, &ext)) {
                 kfree(blk);
                 return false;
             }
-            size_t chunk = (to_read - copied > BLOCK_SIZE) ? BLOCK_SIZE : (to_read - copied);
-            memcpy(dst + copied, blk, chunk);
-            copied += chunk;
-            cur_blk++;
+            for (uint32 b = 0; b < ext.block_count && copied < to_read; b++) {
+                if (!read_block(vol, ext.start_block + b, blk)) {
+                    kfree(blk);
+                    return false;
+                }
+                size_t rem = to_read - copied;
+                size_t chunk = (rem > BLOCK_SIZE) ? BLOCK_SIZE : rem;
+                memcpy(dst + copied, blk, chunk);
+                copied += chunk;
+            }
         }
 
         kfree(blk);
@@ -287,123 +730,251 @@ namespace cpfs {
 
     static bool cpfs_write_file(void* ctx, const char* rel_path, const void* buf, size_t bytes) {
         auto* vol = reinterpret_cast<Volume*>(ctx);
-        size_t plen = str_len(rel_path);
-        if (plen == 0 || plen >= 96 || (bytes > 0 && !buf)) return false;
+        if (bytes > 0 && !buf) return false;
 
-        uint64 data_blocks = (bytes + BLOCK_SIZE - 1) / BLOCK_SIZE;
-        // Reserve 2 journal slots for the table block + superblock
-        if (data_blocks + 2 > MAX_TXN_BLOCKS) {
-            kputs("CPFS: file exceeds single-transaction journal limit");
+        char parent_path[256];
+        char leaf_name[248];
+        if (!split_parent_and_name(rel_path, parent_path, sizeof(parent_path), leaf_name, sizeof(leaf_name))) {
             return false;
         }
 
-        constexpr uint32 entries_per_blk = BLOCK_SIZE / sizeof(Entry);
-        uint32 max_entries = (uint32)(vol->sb.table_blocks * entries_per_blk);
+        Txn tx{};
+        if (!txn_begin(tx, vol)) return false;
 
-        Entry existing{};
-        uint32 entry_idx = 0;
-        bool exists = find_entry(vol, rel_path, &existing, &entry_idx);
+        uint32 parent_id = 0;
+        Inode parent{};
+        if (!resolve_path(vol, &tx, parent_path, &parent_id) ||
+            !read_inode(vol, &tx, parent_id, &parent) ||
+            parent.type != TYPE_DIR) {
+            txn_abort(tx);
+            return false;
+        }
 
-        uint64 start_block = 0;
-        uint32 new_entry_count = vol->sb.entry_count;
+        uint32 file_id = 0;
+        Inode file{};
+        bool exists = dir_lookup(vol, &tx, parent, leaf_name, &file_id);
 
         if (exists) {
-            uint64 old_blocks = (existing.size_bytes + BLOCK_SIZE - 1) / BLOCK_SIZE;
-            start_block = (data_blocks <= old_blocks) ? existing.start_block : find_next_free_block(vol);
-        } else {
-            if (vol->sb.entry_count >= max_entries) return false;
-            entry_idx = vol->sb.entry_count;
-            new_entry_count = vol->sb.entry_count + 1;
-            start_block = find_next_free_block(vol);
-        }
-
-        if (start_block + data_blocks > vol->sb.total_blocks) {
-            kputs("CPFS: volume full");
-            return false;
-        }
-
-        // Load the table block containing entry_idx
-        uint64 tbl_blk_off = entry_idx / entries_per_blk;
-        uint32 slot_in_blk = entry_idx % entries_per_blk;
-        uint64 tbl_blk_idx = vol->sb.table_start + tbl_blk_off;
-
-        uint8* tbl_blk = (uint8*)kmalloc(BLOCK_SIZE);
-        uint8* scratch = (uint8*)kmalloc(BLOCK_SIZE);
-        if (!tbl_blk || !scratch) {
-            kfree(tbl_blk);
-            kfree(scratch);
-            return false;
-        }
-
-        if (!read_block(vol, tbl_blk_idx, tbl_blk)) {
-            kfree(tbl_blk);
-            kfree(scratch);
-            return false;
-        }
-
-        // Update the entry in memory
-        Entry* entries = reinterpret_cast<Entry*>(tbl_blk);
-        memset(&entries[slot_in_blk], 0, sizeof(Entry));
-        memcpy(entries[slot_in_blk].path, rel_path, plen);
-        entries[slot_in_blk].start_block = start_block;
-        entries[slot_in_blk].size_bytes  = bytes;
-        entries[slot_in_blk].flags       = 1;
-
-        // Begin atomic WAL transaction
-        Txn tx{};
-        if (!txn_begin(tx, vol)) {
-            kfree(tbl_blk);
-            kfree(scratch);
-            return false;
-        }
-
-        // Journal file data blocks
-        const uint8* src = reinterpret_cast<const uint8*>(buf);
-        for (uint64 i = 0; i < data_blocks; i++) {
-            memset(scratch, 0, BLOCK_SIZE);
-            size_t off = (size_t)(i * BLOCK_SIZE);
-            size_t rem = bytes - off;
-            size_t chunk = (rem > BLOCK_SIZE) ? BLOCK_SIZE : rem;
-            memcpy(scratch, src + off, chunk);
-
-            if (!txn_add_block(tx, start_block + i, scratch)) {
+            if (!read_inode(vol, &tx, file_id, &file) || file.type != TYPE_FILE) {
                 txn_abort(tx);
-                kfree(tbl_blk);
-                kfree(scratch);
                 return false;
+            }
+            if (!free_inode_data(tx, file)) {
+                txn_abort(tx);
+                return false;
+            }
+        } else {
+            file_id = alloc_inode(tx);
+            if (file_id == 0) {
+                txn_abort(tx);
+                return false;
+            }
+            memset(&file, 0, sizeof(Inode));
+            file.id = file_id;
+            file.type = TYPE_FILE;
+            file.parent_inode = parent_id;
+            if (!dir_add_entry(tx, parent, file_id, TYPE_FILE, leaf_name)) {
+                txn_abort(tx);
+                return false;
+            }
+            vol->sb.inode_count++;
+        }
+
+        // Ordered data write: write file payload directly to freshly allocated blocks before committing metadata through the WAL.
+        uint64 blocks_needed = (bytes + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        uint64 blocks_written = 0;
+        const uint8* src = reinterpret_cast<const uint8*>(buf);
+
+        uint8* scratch = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!scratch) {
+            txn_abort(tx);
+            return false;
+        }
+
+        while (blocks_written < blocks_needed) {
+            uint64 run_start = 0, run_got = 0;
+            if (!bitmap_alloc_run(tx, blocks_needed - blocks_written, &run_start, &run_got)) {
+                kfree(scratch);
+                txn_abort(tx);
+                return false;
+            }
+
+            for (uint64 i = 0; i < run_got; i++) {
+                memset(scratch, 0, BLOCK_SIZE);
+                size_t off = (size_t)((blocks_written + i) * BLOCK_SIZE);
+                size_t rem = bytes - off;
+                size_t chunk = (rem > BLOCK_SIZE) ? BLOCK_SIZE : rem;
+                memcpy(scratch, src + off, chunk);
+
+                if (!write_block(vol, run_start + i, scratch)) {
+                    kfree(scratch);
+                    txn_abort(tx);
+                    return false;
+                }
+            }
+
+            if (!append_extent(tx, file, Extent{ run_start, (uint32)run_got, 0 })) {
+                kfree(scratch);
+                txn_abort(tx);
+                return false;
+            }
+            blocks_written += run_got;
+        }
+
+        kfree(scratch);
+
+        file.size_bytes = bytes;
+        if (!write_inode(tx, file)) {
+            txn_abort(tx);
+            return false;
+        }
+
+        return txn_commit(tx);
+    }
+
+    static bool cpfs_mkdir(void* ctx, const char* rel_path) {
+        auto* vol = reinterpret_cast<Volume*>(ctx);
+        char parent_path[256];
+        char leaf_name[248];
+        if (!split_parent_and_name(rel_path, parent_path, sizeof(parent_path), leaf_name, sizeof(leaf_name))) {
+            return false;
+        }
+
+        Txn tx{};
+        if (!txn_begin(tx, vol)) return false;
+
+        uint32 parent_id = 0;
+        Inode parent{};
+        if (!resolve_path(vol, &tx, parent_path, &parent_id) ||
+            !read_inode(vol, &tx, parent_id, &parent) ||
+            parent.type != TYPE_DIR) {
+            txn_abort(tx);
+            return false;
+        }
+
+        uint32 existing = 0;
+        if (dir_lookup(vol, &tx, parent, leaf_name, &existing)) {
+            txn_abort(tx);
+            return false; // already exists
+        }
+
+        uint32 new_id = alloc_inode(tx);
+        if (new_id == 0) {
+            txn_abort(tx);
+            return false;
+        }
+
+        Inode dir{};
+        dir.id = new_id;
+        dir.type = TYPE_DIR;
+        dir.parent_inode = parent_id;
+
+        if (!write_inode(tx, dir) || !dir_add_entry(tx, parent, new_id, TYPE_DIR, leaf_name)) {
+            txn_abort(tx);
+            return false;
+        }
+
+        vol->sb.inode_count++;
+        return txn_commit(tx);
+    }
+
+    static bool cpfs_list_dir(void* ctx, const char* rel_path, vfs::DirEntry* out, size_t max_entries, size_t* out_count) {
+        auto* vol = reinterpret_cast<Volume*>(ctx);
+        uint32 dir_id = 0;
+        Inode dir{};
+        if (!resolve_path(vol, nullptr, rel_path, &dir_id) ||
+            !read_inode(vol, nullptr, dir_id, &dir) ||
+            dir.type != TYPE_DIR) {
+            return false;
+        }
+
+        uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!blk) return false;
+
+        size_t count = 0;
+        for (uint32 e = 0; e < dir.extent_count && count < max_entries; e++) {
+            Extent ext{};
+            if (!get_extent(vol, nullptr, dir, e, &ext)) {
+                kfree(blk);
+                return false;
+            }
+            for (uint32 b = 0; b < ext.block_count && count < max_entries; b++) {
+                if (!read_block(vol, ext.start_block + b, blk)) {
+                    kfree(blk);
+                    return false;
+                }
+                DirEntry* ents = reinterpret_cast<DirEntry*>(blk);
+                for (uint32 i = 0; i < DIRENTS_PER_BLK && count < max_entries; i++) {
+                    if (ents[i].inode_id == 0) continue;
+                    Inode child{};
+                    uint64 child_size = 0;
+                    if (read_inode(vol, nullptr, ents[i].inode_id, &child)) {
+                        child_size = child.size_bytes;
+                    }
+                    memset(&out[count], 0, sizeof(vfs::DirEntry));
+                    memcpy(out[count].name, ents[i].name, sizeof(out[count].name));
+                    out[count].size = child_size;
+                    out[count].type = ents[i].type;
+                    count++;
+                }
             }
         }
 
-        // Journal updated file table block
-        if (!txn_add_block(tx, tbl_blk_idx, tbl_blk)) {
-            txn_abort(tx);
-            kfree(tbl_blk);
-            kfree(scratch);
-            return false;
-        }
-
-        // Journal updated superblock (Block 0)
-        Superblock new_sb = vol->sb;
-        new_sb.entry_count = new_entry_count;
-        new_sb.journal_seq = vol->sb.journal_seq + 1;
-        new_sb.flags      &= ~FLAG_DIRTY;
-
-        memset(scratch, 0, BLOCK_SIZE);
-        memcpy(scratch, &new_sb, sizeof(Superblock));
-        if (!txn_add_block(tx, 0, scratch)) {
-            txn_abort(tx);
-            kfree(tbl_blk);
-            kfree(scratch);
-            return false;
-        }
-
-        kfree(tbl_blk);
-        kfree(scratch);
-
-        if (!txn_commit(tx)) return false;
-
-        vol->sb = new_sb;
+        kfree(blk);
+        if (out_count) *out_count = count;
         return true;
+    }
+
+    static bool cpfs_unlink(void* ctx, const char* rel_path) {
+        auto* vol = reinterpret_cast<Volume*>(ctx);
+        char parent_path[256];
+        char leaf_name[248];
+        if (!split_parent_and_name(rel_path, parent_path, sizeof(parent_path), leaf_name, sizeof(leaf_name))) {
+            return false;
+        }
+
+        Txn tx{};
+        if (!txn_begin(tx, vol)) return false;
+
+        uint32 parent_id = 0;
+        Inode parent{};
+        if (!resolve_path(vol, &tx, parent_path, &parent_id) ||
+            !read_inode(vol, &tx, parent_id, &parent) ||
+            parent.type != TYPE_DIR) {
+            txn_abort(tx);
+            return false;
+        }
+
+        uint32 target_id = 0;
+        Inode target{};
+        if (!dir_lookup(vol, &tx, parent, leaf_name, &target_id) ||
+            !read_inode(vol, &tx, target_id, &target)) {
+            txn_abort(tx);
+            return false;
+        }
+
+        if (target.type == TYPE_DIR && !dir_is_empty(vol, &tx, target)) {
+            txn_abort(tx);
+            return false; // refuse to remove non-empty directory
+        }
+
+        uint32 removed_id = 0;
+        if (!dir_remove_entry(tx, parent, leaf_name, &removed_id) ||
+            !free_inode_data(tx, target)) {
+            txn_abort(tx);
+            return false;
+        }
+
+        memset(&target, 0, sizeof(Inode));
+        target.id   = target_id;
+        target.type = TYPE_FREE;
+        if (!write_inode(tx, target)) {
+            txn_abort(tx);
+            return false;
+        }
+
+        if (vol->sb.inode_count > 0) vol->sb.inode_count--;
+        return txn_commit(tx);
     }
 
     bool mount(uint32 disk_idx, uint64 start_lba, const char* mount_prefix) {
@@ -419,10 +990,10 @@ namespace cpfs {
         memcpy(&sb, blk, sizeof(Superblock));
         kfree(blk);
 
-        const char expected[8] = {'C','P','F','S','0','0','0','1'};
+        const char expected[8] = {'C','P','F','S','0','0','0','2'};
         for (int i = 0; i < 8; i++) {
             if (sb.magic[i] != expected[i]) {
-                kputs("CPFS: invalid superblock magic");
+                kputs("CPFS: invalid superblock magic (expected CPFS0002)");
                 return false;
             }
         }
@@ -431,14 +1002,16 @@ namespace cpfs {
         replay_journal_if_needed(vol);
 
         vfs::FsOps ops{};
-        ops.stat       = cpfs_stat;
-        ops.read_file  = cpfs_read_file;
+        ops.stat = cpfs_stat;
+        ops.read_file = cpfs_read_file;
         ops.write_file = cpfs_write_file;
+        ops.mkdir = cpfs_mkdir;
+        ops.list_dir = cpfs_list_dir;
+        ops.unlink = cpfs_unlink;
 
-        kprintf("CPFS: v%u mounted at '%s' (%u entries, journal seq=%u, %u KiB)\n",
-                vol->sb.version, mount_prefix, vol->sb.entry_count,
-                (uint32)vol->sb.journal_seq,
-                (uint32)((vol->sb.journal_blocks * BLOCK_SIZE) / 1024));
+        kprintf("CPFS: v%u mounted at '%s' (%u inodes, %u blocks, journal seq=%u)\n",
+                vol->sb.version, mount_prefix, vol->sb.inode_count,
+                (uint32)vol->sb.total_blocks, (uint32)vol->sb.journal_seq);
 
         return vfs::mount(mount_prefix, ops, vol);
     }

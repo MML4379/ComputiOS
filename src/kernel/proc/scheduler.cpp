@@ -5,6 +5,7 @@
 #include <kernel/mm/heap.hpp>
 #include <kernel/libk/memory.hpp>
 #include <kernel/libk/kprint.hpp>
+#include <kernel/ipc/sys_ipc.hpp>
 
 extern "C" uint64 g_current_kstack = 0;
 extern "C" uint8 kernel_stack_top[];
@@ -96,6 +97,8 @@ namespace scheduler {
         p.kernel_stack_base = (uint64)kstack;
         p.kernel_stack_top = ktop;
         p.saved_rsp = (uint64)f;
+        p.mmap_next = 0x0000010000000000ULL; // pml4[2], isolated from ELF/stack in pml4[1]
+        p.shm_next = 0x0000020000000000ULL; // pml4[4]
 
         return slot;
     }
@@ -136,6 +139,8 @@ namespace scheduler {
         p.kernel_stack_base = (uint64)kstack;
         p.kernel_stack_top = ktop;
         p.saved_rsp = (uint64)f;
+        p.mmap_next = 0x0000010000000000ULL; // pml4[2], isolated from ELF/stack in pml4[1]
+        p.shm_next = 0x0000020000000000ULL; // pml4[4]
 
         return slot;
     }
@@ -180,6 +185,7 @@ namespace scheduler {
     }
 
     static void cleanup_process(Process& p) {
+        ipc::on_process_exit(p.pid);
         if (p.cr3) {
             vmm::destroy_address_space(p.cr3);
             p.cr3 = 0;

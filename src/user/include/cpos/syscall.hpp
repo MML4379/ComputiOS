@@ -7,11 +7,171 @@ namespace cpos::sys {
     constexpr uint64_t SYS_OPEN  = 3;
     constexpr uint64_t SYS_READ  = 4;
     constexpr uint64_t SYS_CLOSE = 5;
+    constexpr uint64_t SYS_SPAWN = 6;
+    constexpr uint64_t SYS_WAIT = 7;
+    constexpr uint64_t SYS_MKDIR = 8;
+    constexpr uint64_t SYS_READDIR = 9;
+    constexpr uint64_t SYS_UNLINK = 10;
+    constexpr uint64_t SYS_MMAP = 11;
+    constexpr uint64_t SYS_MUNMAP = 12;
+    constexpr uint64_t SYS_FB_INFO = 13;
+    constexpr uint64_t SYS_FB_MAP = 14;
+    constexpr uint64_t SYS_INPUT_POLL = 15;
+    constexpr uint64_t SYS_GET_TIME = 16;
+    constexpr uint64_t SYS_POWER = 17;
+    constexpr uint64_t SYS_SHM_CREATE = 18;
+    constexpr uint64_t SYS_SHM_MAP = 19;
+    constexpr uint64_t SYS_IPC_SEND = 20;
+    constexpr uint64_t SYS_IPC_RECV = 21;
+    constexpr uint64_t SYS_GETPID = 22;
+    constexpr uint64_t SYS_YIELD = 23;
 
-    constexpr uint32_t O_READ   = 1u << 0;
-    constexpr uint32_t O_WRITE  = 1u << 1;
+    constexpr uint32_t INPUT_NONE = 0;
+    constexpr uint32_t INPUT_KEY = 1;
+    constexpr uint32_t INPUT_MOUSE = 2;
+
+    constexpr uint32_t KEY_LWIN = 0x15B;
+    constexpr uint32_t KEY_RWIN = 0x15C;
+
+    constexpr uint64_t POWER_SHUTDOWN = 1;
+    constexpr uint64_t POWER_RESTART = 2;
+
+    constexpr uint32_t O_READ = 1u << 0;
+    constexpr uint32_t O_WRITE = 1u << 1;
     constexpr uint32_t O_CREATE = 1u << 2;
-    constexpr uint32_t O_TRUNC  = 1u << 3;
+    constexpr uint32_t O_TRUNC = 1u << 3;
+
+    constexpr uint32_t TYPE_FILE = 1;
+    constexpr uint32_t TYPE_DIR  = 2;
+
+    constexpr uint32_t PROT_READ  = 1u << 0;
+    constexpr uint32_t PROT_WRITE = 1u << 1;
+
+    constexpr uint32_t IPC_COMPOSITOR = 0;
+
+    struct DirEntry {
+        char name[248];
+        uint64_t size;
+        uint32_t type;
+    };
+
+    struct FbInfo {
+        uint32_t width;
+        uint32_t height;
+        uint32_t pitch;
+        uint32_t bpp;
+    };
+
+    struct InputEvent {
+        uint32_t type;
+        uint32_t code;
+        int32_t dx;
+        int32_t dy;
+        uint32_t buttons;
+    };
+
+    struct RtcTime {
+        uint16_t year;
+        uint8_t month;
+        uint8_t day;
+        uint8_t hour;
+        uint8_t minute;
+        uint8_t second;
+    };
+
+    enum : uint32_t {
+        MSG_WIN_CREATE = 1, // a0=w, a1=h, a2=shm_id, text=title
+        MSG_WIN_CREATED = 2, // a0=win_id
+        MSG_WIN_PRESENT = 3, // a0=win_id
+        MSG_WIN_CLOSE = 4, // a0=win_id
+        MSG_KEY_EVENT = 5, // a0=scancode, a1=pressed
+        MSG_MOUSE_EVENT = 6  // a0=local_x, a1=local_y, a2=buttons, a3=clicked
+    };
+
+    inline int64_t fb_info(FbInfo* out) {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_FB_INFO), "D"(out) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline uint32_t* fb_map() {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_FB_MAP) : "rcx", "r11", "memory");
+        return (ret > 0) ? reinterpret_cast<uint32_t*>(ret) : nullptr;
+    }
+
+    inline int64_t input_poll(InputEvent* out) {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_INPUT_POLL), "D"(out) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline int64_t get_time(RtcTime* out) {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_GET_TIME), "D"(out) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline int64_t power(uint64_t cmd) {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_POWER), "D"(cmd) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline int64_t mkdir(const char* path) {
+        int64_t ret;
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(SYS_MKDIR), "D"(path)
+            : "rcx", "r11", "memory"
+        );
+        return ret;
+    }
+
+    inline int64_t readdir(const char* path, DirEntry* out, uint64_t max_entries) {
+        int64_t ret;
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(SYS_READDIR), "D"(path), "S"(out), "d"(max_entries)
+            : "rcx", "r11", "memory"
+        );
+        return ret;
+    }
+
+    inline int64_t unlink(const char* path) {
+        int64_t ret;
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(SYS_UNLINK), "D"(path)
+            : "rcx", "r11", "memory"
+        );
+        return ret;
+    }
+
+    inline void* mmap(uint64_t size, uint32_t prot = PROT_READ | PROT_WRITE) {
+        int64_t ret;
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(SYS_MMAP), "D"(size), "S"((uint64_t)prot)
+            : "rcx", "r11", "memory"
+        );
+        return (ret > 0) ? reinterpret_cast<void*>(ret) : nullptr;
+    }
+
+    inline int64_t munmap(void* addr, uint64_t size) {
+        int64_t ret;
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(SYS_MUNMAP), "D"(addr), "S"(size)
+            : "rcx", "r11", "memory"
+        );
+        return ret;
+    }
 
     inline int64_t write(uint64_t fd, const void* buf, uint64_t len) {
         int64_t ret;
@@ -55,6 +215,72 @@ namespace cpos::sys {
             : "rcx", "r11", "memory"
         );
         return ret;
+    }
+
+    inline int64_t spawn(const char* path) {
+        int64_t ret;
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(SYS_SPAWN), "D"(path)
+            : "rcx", "r11", "memory"
+        );
+        return ret;
+    }
+
+    inline int64_t wait(int64_t pid, int64_t* out_status = nullptr) {
+        int64_t ret;
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(SYS_WAIT), "D"(pid), "S"(out_status)
+            : "rcx", "r11", "memory"
+        );
+        return ret;
+    }
+
+    struct IpcMessage {
+        uint32_t sender_pid;
+        uint32_t type;
+        uint64_t a0;
+        uint64_t a1;
+        uint64_t a2;
+        uint64_t a3;
+        char text[32];
+    };
+
+    inline int64_t shm_create(uint64_t size) {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_SHM_CREATE), "D"(size) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline void* shm_map(int64_t shm_id) {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_SHM_MAP), "D"(shm_id) : "rcx", "r11", "memory");
+        return (ret > 0) ? reinterpret_cast<void*>(ret) : nullptr;
+    }
+
+    inline int64_t ipc_send(uint32_t dst_pid, const IpcMessage* msg) {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_IPC_SEND), "D"((uint64_t)dst_pid), "S"(msg) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline int64_t ipc_recv(IpcMessage* out, bool blocking = false) {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_IPC_RECV), "D"(out), "S"(blocking ? 1ULL : 0ULL) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline int64_t getpid() {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_GETPID) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline void yield() {
+        asm volatile("syscall" :: "a"(SYS_YIELD) : "rcx", "r11", "memory");
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

@@ -73,4 +73,25 @@ namespace vfs {
         if (!m || !m->ops.write_file) return false;
         return m->ops.write_file(m->ctx, rel, buf, bytes);
     }
+
+    bool mkdir(const char* path) {
+        const char* rel = nullptr;
+        Mount* m = resolve(path, &rel);
+        if (!m || !m->ops.mkdir) return false;
+        return m->ops.mkdir(m->ctx, rel);
+    }
+
+    bool list_dir(const char* path, DirEntry* out, size_t max_entries, size_t* out_count) {
+        const char* rel = nullptr;
+        Mount* m = resolve(path, &rel);
+        if (!m || !m->ops.list_dir) return false;
+        return m->ops.list_dir(m->ctx, rel, out, max_entries, out_count);
+    }
+
+    bool unlink(const char* path) {
+        const char* rel = nullptr;
+        Mount* m = resolve(path, &rel);
+        if (!m || !m->ops.unlink) return false;
+        return m->ops.unlink(m->ctx, rel);
+    }
 }

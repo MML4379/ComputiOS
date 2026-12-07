@@ -40,6 +40,8 @@ namespace gfx {
     uint32 width();
     uint32 height();
     uint32 pitch();
+    uint64 phys_base();
+    uint32 bpp();
     bool ready();
 
     // drawing (draws to current draw target: backbuffer if enabled, otherwise LFB)

@@ -413,7 +413,7 @@ Invoke-Tool $LLD ($LDFLAGS + $objPaths + @("-o", $elfPath))
 Invoke-Tool $OBJCOPY @("-O", "binary", $elfPath, $binPath)
 
 # Disk Image
-$diskSizeBytes = 512MB
+$diskSizeBytes = 32MB
 $fs = [System.IO.File]::Open($imgPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite)
 try {
     $fs.SetLength($diskSizeBytes)

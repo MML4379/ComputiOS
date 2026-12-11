@@ -33,13 +33,21 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 ## How to build and run (Windows)
 
 ### Prerequisites
+#### Windows 10/11
 Make sure the following tools are installed and available in your system `PATH`:
 - **LLVM / Clang** (`clang++` and `ld.lld` targeting `x86_64-unknown-none-elf`)
 - **NASM** (`nasm`) for assembling the bootloader and kernel assembly files
 - **QEMU** (`qemu-system-x86_64`) for running the OS image
 - **PowerShell** (included with Windows)
 
+#### Linux or MacOS
+All of the tools (with the exception of Powershell) stay the same. However, if you are on MacOS, you will need to install Homebrew.
+- **Ubuntu/Debian**: `sudo apt install clang lld llvm nasm qemu-system-x86 python3 make`
+- **Arch Linux**: `sudo pacman -S clang lld llvm nasm qemu python make`
+- **MacOS (Homebrew)**: `brew install llvm nasm qemu python make`
+
 ### Building and Running
+#### Windows 10/11
 Open PowerShell in the root of the repository:
 
 - To compile the kernel, user-space apps, and generate the disk image:
@@ -52,4 +60,12 @@ Open PowerShell in the root of the repository:
   ```
 `build.ps1` handles cleaning/rebuilding into the `build/` directory and formatting the raw disk image with CPFS (v2) automatically.
 
-Linux/MacOS build instructions are coming soon, but I am more focused on getting the OS closer and closer to the goal. Now that CPFS v2 and the user-mode desktop manager are up and running, compiled releases that you can boot in a VM or on a USB drive with a legacy BIOS-supported computer are on the way.
+#### Linux or MacOS
+Open a terminal window in the root of the repository:
+
+- Run the following
+  ```bash
+  make -j # build disk.img
+  make run # build (if needed) and boot in QEMU
+  make clean # remove the build folder (build/)
+  ```

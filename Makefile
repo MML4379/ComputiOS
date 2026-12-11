@@ -1,218 +1,199 @@
-NASM     = nasm
-QEMU     = qemu-system-x86_64
+UNAME_S := $(shell uname -s)
+UNAME_M := $(shell uname -m)
 
-CXX      = x86_64-elf-g++
-OBJCOPY  = x86_64-elf-objcopy
+# Auto-detect Homebrew LLVM on macOS
+ifeq ($(UNAME_S),Darwin)
+  LLVM_PREFIX := $(shell brew --prefix llvm 2>/dev/null)
+  ifneq ($(LLVM_PREFIX),)
+    LLVM_BIN := $(LLVM_PREFIX)/bin/
+  endif
+endif
 
-CXXFLAGS = -std=gnu++17 \
-           -ffreestanding -fno-exceptions -fno-rtti \
-           -fno-pie -no-pie \
-           -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mno-avx -mno-avx2 \
-           -O2 -Wall -Wextra \
-           -Isrc -Isrc/kernel
+NASM ?= nasm
+QEMU ?= qemu-system-x86_64
+CLANGXX ?= $(LLVM_BIN)clang++
+LLD ?= $(LLVM_BIN)ld.lld
+OBJCOPY ?= $(LLVM_BIN)llvm-objcopy
+PYTHON ?= python3
 
-LDFLAGS  = -nostdlib -Wl,-T,linker.ld
+BUILD_DIR  := build
+OBJ_DIR    := $(BUILD_DIR)/obj
+USER_BUILD := $(BUILD_DIR)/user
+SRC_DIR    := src
+BOOT_DIR   := $(SRC_DIR)/boot
+KERNEL_DIR := $(SRC_DIR)/kernel
+USER_DIR   := $(SRC_DIR)/user
 
-BUILD_DIR = build
-SRC_DIR = src
+CXXFLAGS := \
+	--target=x86_64-unknown-none-elf \
+	-std=gnu++17 \
+	-ffreestanding \
+	-fno-exceptions \
+	-fno-rtti \
+	-fno-pie \
+	-mno-red-zone \
+	-mno-mmx \
+	-mno-sse \
+	-mno-sse2 \
+	-mno-avx \
+	-mno-avx2 \
+	-O2 \
+	-Wall \
+	-Wextra \
+	-Isrc \
+	-Isrc/kernel
 
-BOOT_DIR = $(SRC_DIR)/boot
-KERNEL_DIR = $(SRC_DIR)/kernel
-ARCH_DIR = $(KERNEL_DIR)/arch/x86_64
-MM_DIR = $(KERNEL_DIR)/mm
-LIBK_DIR = $(KERNEL_DIR)/libk
-DRV_DIR = $(KERNEL_DIR)/drivers
-INP_DIR = $(DRV_DIR)/input
-GFX_DIR = $(KERNEL_DIR)/gfx
-IPC_DIR = $(KERNEL_DIR)/ipc
-STO_DIR = $(DRV_DIR)/storage
+LDFLAGS := \
+	-m elf_x86_64 \
+	-nostdlib \
+	--no-pie \
+	-T linker.ld
 
-# ============================================================
-# Kernel Objects
-# ============================================================
+USER_CXXFLAGS := \
+	--target=x86_64-unknown-none-elf \
+	-ffreestanding \
+	-fno-exceptions \
+	-fno-rtti \
+	-mno-red-zone \
+	-mno-mmx \
+	-mno-sse \
+	-mno-sse2 \
+	-mno-avx \
+	-mno-avx2 \
+	-fPIE \
+	-O2 \
+	-Wall \
+	-Wextra \
+	-I$(USER_DIR)/include
 
-KERNEL_OBJS = \
-	$(BUILD_DIR)/kernel_entry.o \
-	$(BUILD_DIR)/tss.o \
-	$(BUILD_DIR)/gdt.o \
-	$(BUILD_DIR)/gdt64.o \
-	$(BUILD_DIR)/stacks.o \
-	$(BUILD_DIR)/isr.o \
-	$(BUILD_DIR)/idt.o \
-	$(BUILD_DIR)/interrupt.o \
-	$(BUILD_DIR)/pic.o \
-	$(BUILD_DIR)/serial.o \
-	$(BUILD_DIR)/kernel.o \
-	$(BUILD_DIR)/panic.o \
-	$(BUILD_DIR)/syscall_entry.o \
-	$(BUILD_DIR)/syscall_init.o \
-	$(BUILD_DIR)/syscall.o \
-	$(BUILD_DIR)/sys_write.o \
-	$(BUILD_DIR)/sys_exit.o \
-	$(BUILD_DIR)/memory_manager.o \
-	$(BUILD_DIR)/vmm.o \
-	$(BUILD_DIR)/heap.o \
-	$(BUILD_DIR)/memory.o \
-	$(BUILD_DIR)/string.o \
-	$(BUILD_DIR)/kprint.o \
-	$(BUILD_DIR)/new.o \
-	$(BUILD_DIR)/kdm.o \
-	$(BUILD_DIR)/pci.o \
-	$(BUILD_DIR)/ps2.o \
-	$(BUILD_DIR)/ps2_kb.o \
-	$(BUILD_DIR)/ps2_mouse.o \
-	$(BUILD_DIR)/graphics.o \
-	$(BUILD_DIR)/ahci.o \
+KERNEL_ASM_SRCS := \
+	$(KERNEL_DIR)/arch/x86_64/kernel_entry.asm \
+	$(KERNEL_DIR)/arch/x86_64/gdt.asm \
+	$(KERNEL_DIR)/arch/x86_64/usermode.asm \
+	$(KERNEL_DIR)/arch/x86_64/isr.asm \
+	$(KERNEL_DIR)/arch/x86_64/syscall_entry.asm
 
-# ============================================================
-# Targets
-# ============================================================
+KERNEL_CPP_SRCS := \
+	$(KERNEL_DIR)/arch/x86_64/tss.cpp \
+	$(KERNEL_DIR)/arch/x86_64/gdt.cpp \
+	$(KERNEL_DIR)/arch/x86_64/stacks.cpp \
+	$(KERNEL_DIR)/arch/x86_64/interrupt.cpp \
+	$(KERNEL_DIR)/arch/x86_64/idt.cpp \
+	$(KERNEL_DIR)/arch/x86_64/pic.cpp \
+	$(KERNEL_DIR)/arch/x86_64/serial.cpp \
+	$(KERNEL_DIR)/arch/x86_64/syscall_init.cpp \
+	$(KERNEL_DIR)/ipc/syscall.cpp \
+	$(KERNEL_DIR)/ipc/sys_fs.cpp \
+	$(KERNEL_DIR)/ipc/sys_proc.cpp \
+	$(KERNEL_DIR)/ipc/sys_exit.cpp \
+	$(KERNEL_DIR)/ipc/sys_mm.cpp \
+	$(KERNEL_DIR)/ipc/sys_desktop.cpp \
+	$(KERNEL_DIR)/ipc/sys_ipc.cpp \
+	$(KERNEL_DIR)/proc/scheduler.cpp \
+	$(KERNEL_DIR)/proc/elf.cpp \
+	$(KERNEL_DIR)/kernel.cpp \
+	$(KERNEL_DIR)/panic.cpp \
+	$(KERNEL_DIR)/mm/memory_manager.cpp \
+	$(KERNEL_DIR)/mm/vmm.cpp \
+	$(KERNEL_DIR)/mm/heap.cpp \
+	$(KERNEL_DIR)/libk/memory.cpp \
+	$(KERNEL_DIR)/libk/string.cpp \
+	$(KERNEL_DIR)/libk/kprint.cpp \
+	$(KERNEL_DIR)/libk/new.cpp \
+	$(KERNEL_DIR)/drivers/kdm.cpp \
+	$(KERNEL_DIR)/drivers/pci.cpp \
+	$(KERNEL_DIR)/drivers/input/ps2.cpp \
+	$(KERNEL_DIR)/drivers/input/ps2_kb.cpp \
+	$(KERNEL_DIR)/drivers/input/ps2_mouse.cpp \
+	$(KERNEL_DIR)/drivers/storage/ahci/ahci.cpp \
+	$(KERNEL_DIR)/fs/vfs.cpp \
+	$(KERNEL_DIR)/fs/cpfs.cpp \
+	$(KERNEL_DIR)/gfx/graphics.cpp \
+	$(KERNEL_DIR)/gfx/wm.cpp
 
-all: $(BUILD_DIR)/disk.img
+# Keep .asm.o and .cpp.o distinct so something like gdt.asm and gdt.cpp never collide
+KERNEL_OBJS := \
+	$(patsubst $(SRC_DIR)/%.asm,$(OBJ_DIR)/%.asm.o,$(KERNEL_ASM_SRCS)) \
+	$(patsubst $(SRC_DIR)/%.cpp,$(OBJ_DIR)/%.cpp.o,$(KERNEL_CPP_SRCS))
 
-$(BUILD_DIR):
-	mkdir -p $(BUILD_DIR)
+USER_LIBS := crt0 api
+USER_LIB_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(USER_LIBS))
 
-# ---------------- BOOT ----------------
+USER_APPS := test_app login desktop terminal file_manager about
+USER_ELFS := $(patsubst %,$(USER_BUILD)/%.elf,$(USER_APPS))
 
-$(BUILD_DIR)/stage1.bin: $(BOOT_DIR)/stage1.asm | $(BUILD_DIR)
+STAGE1_BIN := $(BUILD_DIR)/stage1.bin
+STAGE2_BIN := $(BUILD_DIR)/stage2.bin
+KERNEL_ELF := $(BUILD_DIR)/kernel.elf
+KERNEL_BIN := $(BUILD_DIR)/kernel.bin
+DISK_IMG := $(BUILD_DIR)/disk.img
+
+# QEMU acceleration per host
+QEMU_ACCEL :=
+ifeq ($(UNAME_S),Linux)
+  ifneq ($(wildcard /dev/kvm),)
+    QEMU_ACCEL := -accel kvm
+  endif
+else ifeq ($(UNAME_S),Darwin)
+  ifeq ($(UNAME_M),x86_64)
+    QEMU_ACCEL := -accel hvf
+  endif
+endif
+
+QEMU_FLAGS := \
+	-machine q35 \
+	-m 2G \
+	-serial stdio \
+	-vga std \
+	-device ich9-ahci,id=ahci \
+	-drive id=disk,file=$(DISK_IMG),format=raw,if=none \
+	-device ide-hd,drive=disk,bus=ahci.0 \
+	-rtc base=localtime \
+	$(QEMU_ACCEL)
+
+.PHONY: all run clean
+
+all: $(DISK_IMG)
+
+$(STAGE1_BIN): $(BOOT_DIR)/stage1.asm
+	@mkdir -p $(dir $@)
 	$(NASM) -f bin $< -o $@
 
-$(BUILD_DIR)/stage2.bin: $(BOOT_DIR)/stage2.asm | $(BUILD_DIR)
+$(STAGE2_BIN): $(BOOT_DIR)/stage2.asm
+	@mkdir -p $(dir $@)
 	$(NASM) -f bin $< -o $@
 
-# ---------------- ARCH ----------------
-
-$(BUILD_DIR)/kernel_entry.o: $(ARCH_DIR)/kernel_entry.asm | $(BUILD_DIR)
+$(OBJ_DIR)/%.asm.o: $(SRC_DIR)/%.asm
+	@mkdir -p $(dir $@)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD_DIR)/tss.o: $(ARCH_DIR)/tss.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+$(OBJ_DIR)/%.cpp.o: $(SRC_DIR)/%.cpp
+	@mkdir -p $(dir $@)
+	$(CLANGXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/gdt.o: $(ARCH_DIR)/gdt.asm | $(BUILD_DIR)
-	$(NASM) -f elf64 $< -o $@
+$(KERNEL_ELF): $(KERNEL_OBJS) linker.ld
+	@mkdir -p $(dir $@)
+	$(LLD) $(LDFLAGS) $(KERNEL_OBJS) -o $@
 
-$(BUILD_DIR)/isr.o: $(ARCH_DIR)/isr.asm | $(BUILD_DIR)
-	$(NASM) -f elf64 $< -o $@
-
-$(BUILD_DIR)/gdt64.o: $(ARCH_DIR)/gdt.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/stacks.o: $(ARCH_DIR)/stacks.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@	
-
-$(BUILD_DIR)/interrupt.o: $(ARCH_DIR)/interrupt.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/idt.o: $(ARCH_DIR)/idt.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/pic.o: $(ARCH_DIR)/pic.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/serial.o: $(ARCH_DIR)/serial.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/syscall_entry.o: $(ARCH_DIR)/syscall_entry.asm | $(BUILD_DIR)
-	$(NASM) -f elf64 $< -o $@
-
-$(BUILD_DIR)/syscall_init.o: $(ARCH_DIR)/syscall_init.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# ---------------- IPC (SYSCALLS) ----------------
-
-$(BUILD_DIR)/syscall.o: $(IPC_DIR)/syscall.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/sys_write.o: $(IPC_DIR)/sys_write.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/sys_exit.o: $(IPC_DIR)/sys_exit.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# ---------------- KERNEL ----------------
-
-$(BUILD_DIR)/kernel.o: $(KERNEL_DIR)/kernel.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/panic.o: $(KERNEL_DIR)/panic.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# ---------------- MM ----------------
-
-$(BUILD_DIR)/memory_manager.o: $(MM_DIR)/memory_manager.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/vmm.o: $(MM_DIR)/vmm.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/heap.o: $(MM_DIR)/heap.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# ---------------- LIBK ----------------
-
-$(BUILD_DIR)/memory.o: $(LIBK_DIR)/memory.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/string.o: $(LIBK_DIR)/string.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/kprint.o: $(LIBK_DIR)/kprint.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/new.o: $(LIBK_DIR)/new.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# ---------------- DRIVERS ----------------
-
-$(BUILD_DIR)/kdm.o: $(DRV_DIR)/kdm.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/pci.o: $(DRV_DIR)/pci.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/ps2.o: $(INP_DIR)/ps2.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/ps2_kb.o: $(INP_DIR)/ps2_kb.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/ps2_mouse.o: $(INP_DIR)/ps2_mouse.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/ahci.o: $(STO_DIR)/ahci/ahci.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# ---------------- GFX ----------------
-
-$(BUILD_DIR)/graphics.o: $(GFX_DIR)/graphics.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# ---------------- LINK ----------------
-
-$(BUILD_DIR)/kernel.elf: $(KERNEL_OBJS)
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(KERNEL_OBJS) -lgcc -o $@
-
-$(BUILD_DIR)/kernel.bin: $(BUILD_DIR)/kernel.elf
+$(KERNEL_BIN): $(KERNEL_ELF)
 	$(OBJCOPY) -O binary $< $@
 
-$(BUILD_DIR)/disk.img: $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2.bin $(BUILD_DIR)/kernel.bin
-	dd if=/dev/zero of=$@ bs=1M count=512 status=none
-	dd if=$(BUILD_DIR)/stage1.bin of=$@ conv=notrunc bs=512 count=1 status=none
-	dd if=$(BUILD_DIR)/stage2.bin of=$@ conv=notrunc bs=512 seek=1 status=none
-	dd if=$(BUILD_DIR)/kernel.bin of=$@ conv=notrunc bs=512 seek=33 status=none
+$(USER_BUILD)/%.o: $(USER_DIR)/lib/%.cpp
+	@mkdir -p $(dir $@)
+	$(CLANGXX) $(USER_CXXFLAGS) -c $< -o $@
 
-run: all
-	$(QEMU) \
-		-machine q35 \
-		-m 2G \
-		-serial stdio \
-		-vga std \
-		-device ich9-ahci,id=ahci \
-		-drive id=disk,file=build/disk.img,format=raw,if=none \
-		-device ide-hd,drive=disk,bus=ahci.0
+$(USER_BUILD)/%_app.o: $(USER_DIR)/apps/%/main.cpp
+	@mkdir -p $(dir $@)
+	$(CLANGXX) $(USER_CXXFLAGS) -c $< -o $@
+
+$(USER_BUILD)/%.elf: $(USER_LIB_OBJS) $(USER_BUILD)/%_app.o $(USER_DIR)/user.ld
+	$(LLD) -T $(USER_DIR)/user.ld -o $@ $(USER_LIB_OBJS) $(USER_BUILD)/$*_app.o
+
+$(DISK_IMG): $(STAGE1_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(USER_ELFS) tools/mkdisk.py
+	$(PYTHON) tools/mkdisk.py $(BUILD_DIR)
+
+run: $(DISK_IMG)
+	$(QEMU) $(QEMU_FLAGS)
 
 clean:
 	rm -rf $(BUILD_DIR)
-
-.PHONY: all run clean

@@ -16,6 +16,14 @@ namespace vfs {
         uint32 type; // TYPE_FILE or TYPE_DIR
     };
 
+    struct FsStats {
+        uint64 block_size;
+        uint64 total_blocks;
+        uint64 used_blocks;
+        uint64 free_blocks;
+        uint64 inode_count;
+    };
+
     struct FsOps {
         bool (*stat)(void* ctx, const char* rel_path, FileInfo* out);
         bool (*read_file)(void* ctx, const char* rel_path, void* buf, size_t max_bytes, size_t* out_read);
@@ -23,6 +31,7 @@ namespace vfs {
         bool (*mkdir)(void* ctx, const char* rel_path);
         bool (*list_dir)(void* ctx, const char* rel_path, DirEntry* out, size_t max_entries, size_t* out_count);
         bool (*unlink)(void* ctx, const char* rel_path);
+        bool (*statfs)(void* ctx, FsStats* out);
     };
 
     void init();
@@ -34,4 +43,5 @@ namespace vfs {
     bool mkdir(const char* path);
     bool list_dir(const char* path, DirEntry* out, size_t max_entries, size_t* out_count);
     bool unlink(const char* path);
+    bool statfs(const char* path, FsStats* out);
 }

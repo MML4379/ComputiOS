@@ -977,6 +977,56 @@ namespace cpfs {
         return txn_commit(tx);
     }
 
+    static bool cpfs_statfs(void* ctx, vfs::FsStats* out) {
+        auto* vol = reinterpret_cast<Volume*>(ctx);
+        if (!vol || !out) return false;
+
+        uint8* bmp = (uint8*)kmalloc(BLOCK_SIZE);
+        if (!bmp) return false;
+
+        uint64 total = vol->sb.total_blocks;
+        uint64 used  = 0;
+
+        for (uint64 b = 0; b < vol->sb.bitmap_blocks; b++) {
+            if (!read_block(vol, vol->sb.bitmap_start + b, bmp)) {
+                kfree(bmp);
+                return false;
+            }
+            uint64 base_bit = b * BITS_PER_BLK;
+            for (uint32 byte_idx = 0; byte_idx < BLOCK_SIZE; byte_idx++) {
+                uint64 bit_pos = base_bit + (uint64)byte_idx * 8ULL;
+                if (bit_pos >= total) break;
+
+                uint8 v = bmp[byte_idx];
+                if (v == 0) continue;
+
+                if (bit_pos + 8ULL <= total) {
+                    // Fast popcount for full byte within volume bounds
+                    used += (uint64)__builtin_popcount((unsigned int)v);
+                } else {
+                    for (uint32 bit = 0; bit < 8 && (bit_pos + bit) < total; bit++) {
+                        if (v & (1u << bit)) used++;
+                    }
+                }
+            }
+        }
+
+        kfree(bmp);
+
+        // Ensure metadata blocks before data_start are always accounted for even if a format script didn't mark bit 0..data_start-1
+        if (used < vol->sb.data_start) {
+            used = vol->sb.data_start;
+        }
+        if (used > total) used = total;
+
+        out->block_size   = BLOCK_SIZE;
+        out->total_blocks = total;
+        out->used_blocks  = used;
+        out->free_blocks  = total - used;
+        out->inode_count  = vol->sb.inode_count;
+        return true;
+    }
+
     bool mount(uint32 disk_idx, uint64 start_lba, const char* mount_prefix) {
         uint8* blk = (uint8*)kmalloc(BLOCK_SIZE);
         if (!blk) return false;
@@ -1008,6 +1058,7 @@ namespace cpfs {
         ops.mkdir = cpfs_mkdir;
         ops.list_dir = cpfs_list_dir;
         ops.unlink = cpfs_unlink;
+        ops.statfs = cpfs_statfs;
 
         kprintf("CPFS: v%u mounted at '%s' (%u inodes, %u blocks, journal seq=%u)\n",
                 vol->sb.version, mount_prefix, vol->sb.inode_count,

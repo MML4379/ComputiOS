@@ -195,3 +195,15 @@ extern "C" int64 sys_unlink(uint64 path_ptr, uint64, uint64, uint64, uint64) {
     if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
     return vfs::unlink(path) ? 0 : -1;
 }
+
+extern "C" int64 sys_statfs(uint64 path_ptr, uint64 out_ptr, uint64, uint64, uint64) {
+    char path[256] = {};
+    if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
+    if (!is_user_range(out_ptr, sizeof(vfs::FsStats))) return -1;
+
+    vfs::FsStats st{};
+    if (!vfs::statfs(path, &st)) return -1;
+
+    memcpy(reinterpret_cast<void*>(out_ptr), &st, sizeof(vfs::FsStats));
+    return 0;
+}

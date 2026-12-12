@@ -37,6 +37,9 @@ enum SYSCALL_NUMBER : uint64 {
     SYS_IRQ_CTL = 30,
     SYS_SERVICE_REG = 31,
     SYS_SERVICE_FIND = 32,
+    SYS_STATFS = 33,
+    SYS_SET_TIME = 34,
+    SYS_FB_SET_MODE = 35,
     SYS_MAX
 };
 

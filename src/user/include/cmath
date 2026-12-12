@@ -1,0 +1,21 @@
+#pragma once
+#include <math.h>
+
+namespace std {
+    using ::fabs;
+    using ::fabsf;
+    using ::floor;
+    using ::floorf;
+    using ::ceil;
+    using ::ceilf;
+    using ::sqrt;
+    using ::sqrtf;
+    using ::exp;
+    using ::log;
+    using ::pow;
+    using ::sin;
+    using ::cos;
+    using ::acos;
+    using ::fmod;
+    using ::fmodf;
+}

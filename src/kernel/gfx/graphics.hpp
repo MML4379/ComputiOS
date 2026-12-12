@@ -27,11 +27,11 @@ namespace gfx {
                 return Color(rrggbb & 0x00FFFFFFu);
             }
 
-            // Accessor method
             constexpr uint32 get_value() const { return value; }
     };
 
     bool init(const FramebufferInfo* boot_fb);
+    bool set_mode(uint32 width, uint32 height);
     bool enable_double_buffer(bool enable);
     void present();
     void present_rect(Rect r);
@@ -71,9 +71,9 @@ namespace gfx {
         bool visible;
     };
 
-    void ui_begin(); // clears internal window list
-    int ui_add_window(const Window& w); // returns handle/index
+    void ui_begin();
+    int ui_add_window(const Window& w);
     bool ui_update_mouse(int32 mx, int32 my, bool left_down);
-    void ui_draw(); // draws windows + info bar
+    void ui_draw();
     void ui_set_status(const char* left, const char* right);
 }

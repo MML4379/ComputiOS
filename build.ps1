@@ -176,8 +176,7 @@ $objs = @(
     @{ Src = "$FS_DIR\vfs.cpp"; Out = "$BUILD_DIR\vfs.o"; Type = "cpp" },
     @{ Src = "$FS_DIR\cpfs.cpp"; Out = "$BUILD_DIR\cpfs.o"; Type = "cpp" },
 
-    @{ Src = "$GFX_DIR\graphics.cpp"; Out = "$BUILD_DIR\graphics.o"; Type = "cpp" },
-    @{ Src = "$GFX_DIR\wm.cpp"; Out = "$BUILD_DIR\wm.o"; Type = "cpp" }
+    @{ Src = "$GFX_DIR\graphics.cpp"; Out = "$BUILD_DIR\graphics.o"; Type = "cpp" }
 )
 
 function Write-CpfsVolume {
@@ -390,15 +389,14 @@ New-Item -ItemType Directory -Force -Path $USER_BUILD | Out-Null
 
 $USER_CXXFLAGS = @(
     "-target", "x86_64-unknown-none-elf",
-    "-ffreestanding", "-fno-exceptions", "-fno-rtti",
-    "-mno-red-zone", "-mno-mmx", "-mno-sse", "-mno-sse2",
-    "-mno-avx", "-mno-avx2", "-fPIE", "-O2", "-Wall", "-Wextra",
+    "-ffreestanding", "-fno-exceptions", "-fno-rtti", "-mstackrealign",
+    "-mno-red-zone", "-fPIE", "-O2", "-Wall", "-Wextra",
     "-I$USER_DIR\include"
 )
 
 # Shared user runtime (crt0 + ComputiOS API)
 $user_lib_objs = @()
-foreach ($lib in @("crt0", "api")) {
+foreach ($lib in @("crt0", "api", "font", "math", "string", "ui")) {
     $out = "$USER_BUILD\$lib.o"
     & clang++ @USER_CXXFLAGS -c "$USER_DIR\lib\$lib.cpp" -o $out
     if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -406,7 +404,7 @@ foreach ($lib in @("crt0", "api")) {
 }
 
 # User applications
-$user_apps = @("test_app", "login", "desktop", "terminal", "file_manager", "about")
+$user_apps = @("test_app", "login", "desktop", "terminal", "file_manager", "about", "settings")
 foreach ($app in $user_apps) {
     $app_obj = "$USER_BUILD\$app.o"
     $app_elf = "$USER_BUILD\$app.elf"
@@ -415,6 +413,19 @@ foreach ($app in $user_apps) {
     if ($LASTEXITCODE -ne 0) { exit 1 }
 
     & ld.lld -T "$USER_DIR\user.ld" -o $app_elf @user_lib_objs $app_obj
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+}
+
+# User-mode drivers (UDM)
+$user_drivers = @("ac97")
+foreach ($drv in $user_drivers) {
+    $drv_obj = "$USER_BUILD\$drv.o"
+    $drv_elf = "$USER_BUILD\$drv.elf"
+
+    & clang++ @USER_CXXFLAGS -c "$USER_DIR\drivers\$drv\main.cpp" -o $drv_obj
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+
+    & ld.lld -T "$USER_DIR\user.ld" -o $drv_elf @user_lib_objs $drv_obj
     if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
@@ -445,15 +456,19 @@ try {
     Write-BytesAtSector $fs "$BUILD_DIR\stage2.bin" 1
     Write-CpfsVolume -Stream $fs -StartLba 2048 -TotalBlocks 130816 -Directories @(
         "cpos/system/drivers",
+        "cpos/system/fonts",
         "users",
         "apps"
     ) -Files @{
         "cpos/system/cposkrnl.bin" = $binPath
         "cpos/system/login.elf" = "$USER_BUILD\login.elf"
         "cpos/system/desktop.elf" = "$USER_BUILD\desktop.elf"
+        "cpos/system/fonts/ui.ttf" = "$SRC_DIR\assets\fonts\Inter-Regular.ttf"
         "apps/ComputiOS/Terminal/terminal.elf" = "$USER_BUILD\terminal.elf"
         "apps/ComputiOS/FileManager/fm.elf" = "$USER_BUILD\file_manager.elf"
         "apps/ComputiOS/About/about.elf" = "$USER_BUILD\about.elf"
+        "apps/ComputiOS/Settings/settings.elf" = "$USER_BUILD\settings.elf"
+        "cpos/system/drivers/ac97.elf" = "$USER_BUILD\ac97.elf"
     }
 } finally {
     $fs.Dispose()
@@ -468,7 +483,9 @@ if ($Run) {
         "-device", "ich9-ahci,id=ahci",
         "-drive", "id=disk,file=$imgPath,format=raw,if=none",
         "-device", "ide-hd,drive=disk,bus=ahci.0",
-        "-rtc", "base=localtime",
-        "-accel", "whpx,kernel-irqchip=off"
+        "-rtc", "base=utc",
+        "-accel", "whpx,kernel-irqchip=off",
+        "-audiodev", "dsound,id=snd0",
+        "-device", "AC97,audiodev=snd0"
     )
 }

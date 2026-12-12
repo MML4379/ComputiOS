@@ -94,4 +94,12 @@ namespace vfs {
         if (!m || !m->ops.unlink) return false;
         return m->ops.unlink(m->ctx, rel);
     }
+
+    bool statfs(const char* path, FsStats* out) {
+        if (!path || !out) return false;
+        const char* rel = nullptr;
+        auto* m = resolve(path, &rel);
+        if (!m || !m->ops.statfs) return false;
+        return m->ops.statfs(m->ctx, out);
+    }
 }

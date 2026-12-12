@@ -34,6 +34,7 @@ namespace scheduler {
         uint64 mmap_next;
         uint64 shm_next;
         FileDescriptor fds[MAX_FDS];
+        alignas(16) uint8 fx_area[512];
     };
 
     void init();

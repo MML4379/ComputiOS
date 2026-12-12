@@ -33,6 +33,9 @@ extern "C" int64 sys_alloc_dma(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_irq_ctl(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_service_reg(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_service_find(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_statfs(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_set_time(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_fb_set_mode(uint64, uint64, uint64, uint64, uint64);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -67,7 +70,10 @@ static syscall_fn table[SYS_MAX] = {
     sys_alloc_dma,
     sys_irq_ctl,
     sys_service_reg,
-    sys_service_find
+    sys_service_find,
+    sys_statfs,
+    sys_set_time,
+    sys_fb_set_mode,
 };
 
 extern "C" int64 syscall_dispatch(uint64 num, uint64 a, uint64 b, uint64 c, uint64 d, uint64 e) {

@@ -21,7 +21,6 @@
 #include <drivers/storage/ahci/ahci_register.hpp>
 #include <drivers/storage/ahci/ahci.hpp>
 #include <gfx/graphics.hpp>
-#include <gfx/wm.hpp>
 #include <libk/memory.hpp>
 #include <proc/scheduler.hpp>
 #include <fs/vfs.hpp>
@@ -59,7 +58,24 @@ BootInfo* bootinfo = (BootInfo*)FB_INFO_PHYS;
 
 extern "C" void enter_usermode(uint64 rip, uint64 rsp);
 
+static void enable_sse() {
+    uint64 cr0, cr4;
+    asm volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~(1ULL << 2); // clear EM
+    cr0 |= (1ULL << 1); // set MP
+    asm volatile("mov %0, %%cr0" :: "r"(cr0) : "memory");
+
+    asm volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ULL << 9) | (1ULL << 10); // OSFXSR | OSXMMEXCPT
+    asm volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+
+    asm volatile("fninit");
+}
+
 extern "C" void kernel_main() {
+    // 0. Enable SSE
+    enable_sse();
+    
     // 1. CPU state
     gdt_init();
     idt_init();
@@ -137,6 +153,7 @@ extern "C" void kernel_main() {
     }
     gfx::enable_double_buffer(true);
 
+    elf::spawn("1:/cpos/system/drivers/ac97.elf");
     elf::spawn("1:/cpos/system/login.elf");
 
     gfx::present();

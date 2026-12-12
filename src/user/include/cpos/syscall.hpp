@@ -34,6 +34,12 @@ namespace cpos::sys {
     constexpr uint64_t SYS_IRQ_CTL = 30;
     constexpr uint64_t SYS_SERVICE_REG = 31;
     constexpr uint64_t SYS_SERVICE_FIND = 32;
+    constexpr uint64_t SYS_STATFS = 33;
+    constexpr uint64_t SYS_SERVICE_REG = 31;
+    constexpr uint64_t SYS_SERVICE_FIND = 32;
+    constexpr uint64_t SYS_STATFS = 33;
+    constexpr uint64_t SYS_SET_TIME = 34;
+    constexpr uint64_t SYS_FB_SET_MODE = 35;
 
     constexpr uint32_t INPUT_NONE = 0;
     constexpr uint32_t INPUT_KEY = 1;
@@ -262,6 +268,14 @@ namespace cpos::sys {
         char text[32];
     };
 
+    struct FsStats {
+        uint64_t block_size;
+        uint64_t total_blocks;
+        uint64_t used_blocks;
+        uint64_t free_blocks;
+        uint64_t inode_count;
+    };
+
     inline int64_t shm_create(uint64_t size) {
         int64_t ret;
         asm volatile("syscall" : "=a"(ret) : "a"(SYS_SHM_CREATE), "D"(size) : "rcx", "r11", "memory");
@@ -317,6 +331,16 @@ namespace cpos::sys {
         return ret;
     }
 
+    inline int64_t syscall2(uint64_t n, uint64_t a0 = 0, uint64_t a1 = 0) {
+        int64_t ret;
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(n), "D"(a0), "S"(a1)
+            : "rcx", "r11", "memory");
+        return ret;
+    }
+
     inline int64_t pci_find(uint16_t class_sub, uint32_t vendor_dev = 0, uint64_t idx = 0) {
         return syscall5(SYS_PCI_FIND, class_sub, vendor_dev, idx);
     }
@@ -365,6 +389,18 @@ namespace cpos::sys {
 
     inline int64_t service_find(const char* name) {
         return syscall5(SYS_SERVICE_FIND, reinterpret_cast<uint64_t>(name));
+    }
+
+    inline int64_t statfs(const char* path, FsStats* out) {
+        return syscall2(SYS_STATFS, reinterpret_cast<uint64_t>(path), reinterpret_cast<uint64_t>(out));
+    }
+
+    inline int64_t set_time(const RtcTime* t) {
+        return syscall2(SYS_SET_TIME, reinterpret_cast<uint64_t>(t), 0);
+    }
+
+    inline int64_t fb_set_mode(uint32_t width, uint32_t height) {
+        return syscall2(SYS_FB_SET_MODE, (uint64_t)width, (uint64_t)height);
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

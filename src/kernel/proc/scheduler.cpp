@@ -20,6 +20,10 @@ namespace scheduler {
     static int g_current = 0;
     static bool g_ready = false;
 
+    static_assert(sizeof(InterruptFrame) == 176, "InterruptFrame size mismatch");
+    static_assert(__builtin_offsetof(InterruptFrame, rip) == 136, "rip offset mismatch");
+    static_assert(alignof(Process) >= 16, "Process must be 16-byte aligned for FXSAVE");
+
     static inline uint64 read_cr3() {
         uint64 cr3;
         asm volatile("mov %%cr3, %0" : "=r"(cr3));
@@ -30,8 +34,20 @@ namespace scheduler {
         asm volatile("mov %0, %%cr3" :: "r"(cr3) : "memory");
     }
 
-    static_assert(sizeof(InterruptFrame) == 176, "InterruptFrame size mismatch");
-    static_assert(__builtin_offsetof(InterruptFrame, rip) == 136, "rip offset mismatch");
+    static inline void fx_save(uint8 area[512]) {
+        asm volatile("fxsave64 %0" : "=m"(*area) :: "memory");
+    }
+
+    static inline void fx_restore(const uint8 area[512]) {
+        asm volatile("fxrstor64 %0" :: "m"(*area) : "memory");
+    }
+
+    static void init_fx_area(uint8 area[512]) {
+        memset(area, 0, 512);
+        *reinterpret_cast<uint16*>(area + 0) = 0x037Fu; // default x87 FCW
+        *reinterpret_cast<uint32*>(area + 24) = 0x1F80u; // default MXCSR
+    }
+
     void init() {
         // Make sure this is never 0 even if a syscall runs before the context switch
         g_current_kstack = (uint64)kernel_stack_top;
@@ -45,6 +61,7 @@ namespace scheduler {
         g_procs[0].pid = 0;
         g_procs[0].state = State::RUNNING;
         g_procs[0].cr3 = read_cr3();
+        init_fx_area(g_procs[0].fx_area);
         g_current = 0;
         g_ready = true;
     }
@@ -68,12 +85,12 @@ namespace scheduler {
         uint64 stack_phys = pmm::alloc_frame();
         if (!code_phys || !stack_phys) return -1;
 
-        memset((void*)code_phys,  0, 4096);
+        memset((void*)code_phys, 0, 4096);
         memset((void*)stack_phys, 0, 4096);
         memcpy((void*)code_phys, code, code_size);
 
         uint64 uflags = vmm::PAGE_PRESENT | vmm::PAGE_RW | vmm::PAGE_USER;
-        if (!vmm::map_page_in(cr3, USER_CODE,  code_phys,  uflags)) return -1;
+        if (!vmm::map_page_in(cr3, USER_CODE, code_phys, uflags)) return -1;
         if (!vmm::map_page_in(cr3, USER_STACK, stack_phys, uflags)) return -1;
 
         uint8* kstack = (uint8*)kmalloc(KSTACK_SIZE);
@@ -86,11 +103,13 @@ namespace scheduler {
         memset(f, 0, sizeof(InterruptFrame));
         f->rip = USER_CODE;
         f->cs = 0x23;
-        f->rflags = 0x202; 
+        f->rflags = 0x202;
         f->rsp = USER_STACK + 4096;
         f->ss = 0x1B;
 
         Process& p = g_procs[slot];
+        p = {};
+        init_fx_area(p.fx_area);
         p.pid = (uint32)slot;
         p.state = State::READY;
         p.cr3 = cr3;
@@ -132,6 +151,7 @@ namespace scheduler {
 
         Process& p = g_procs[slot];
         p = {};
+        init_fx_area(p.fx_area);
         p.pid = (uint32)slot;
         p.parent_pid = g_procs[g_current].pid;
         p.state = State::READY;
@@ -169,6 +189,8 @@ namespace scheduler {
         np.state = State::RUNNING;
 
         if (next != g_current) {
+            fx_save(cur.fx_area);
+
             uint64 old_cr3 = cur.cr3;
             g_current = next;
 
@@ -179,6 +201,8 @@ namespace scheduler {
             if (np.cr3 != old_cr3) {
                 write_cr3(np.cr3);
             }
+
+            fx_restore(np.fx_area);
         }
 
         return np.saved_rsp;
@@ -193,7 +217,7 @@ namespace scheduler {
         if (p.kernel_stack_base) {
             kfree((void*)p.kernel_stack_base);
             p.kernel_stack_base = 0;
-            p.kernel_stack_top  = 0;
+            p.kernel_stack_top = 0;
         }
         for (int i = 0; i < MAX_FDS; i++) {
             p.fds[i] = {};
@@ -279,5 +303,5 @@ namespace scheduler {
 
         if (out_status) *out_status = code;
         return pid;
-    }   
+    }
 }

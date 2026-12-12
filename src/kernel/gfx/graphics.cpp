@@ -20,6 +20,35 @@ namespace gfx {
 
     static constexpr uint64 FB_VIRT_BASE = 0xFFFF'8000'1000'0000ull;
 
+    // Bochs / QEMU BGA VBE Dispi registers
+    static constexpr uint16 VBE_DISPI_IOPORT_INDEX = 0x01CE;
+    static constexpr uint16 VBE_DISPI_IOPORT_DATA  = 0x01CF;
+    static constexpr uint16 VBE_DISPI_INDEX_ID     = 0;
+    static constexpr uint16 VBE_DISPI_INDEX_XRES   = 1;
+    static constexpr uint16 VBE_DISPI_INDEX_YRES   = 2;
+    static constexpr uint16 VBE_DISPI_INDEX_BPP    = 3;
+    static constexpr uint16 VBE_DISPI_INDEX_ENABLE = 4;
+
+    static inline void port_outw(uint16 port, uint16 val) {
+        asm volatile("outw %0, %1" :: "a"(val), "Nd"(port));
+    }
+
+    static inline uint16 port_inw(uint16 port) {
+        uint16 val;
+        asm volatile("inw %1, %0" : "=a"(val) : "Nd"(port));
+        return val;
+    }
+
+    static inline void bga_write(uint16 idx, uint16 val) {
+        port_outw(VBE_DISPI_IOPORT_INDEX, idx);
+        port_outw(VBE_DISPI_IOPORT_DATA, val);
+    }
+
+    static inline uint16 bga_read(uint16 idx) {
+        port_outw(VBE_DISPI_IOPORT_INDEX, idx);
+        return port_inw(VBE_DISPI_IOPORT_DATA);
+    }
+
     // mapping framebuffer
     static void* map_lfb(const FramebufferInfo& fb) {
         const uint64 bytes = (uint64)fb.pitch * (uint64)fb.height;
@@ -36,7 +65,12 @@ namespace gfx {
             vmm::PAGE_PCD |
             vmm::PAGE_PWT;
 
-        for (uint64 i = 0; i < pages; i++) { if (!vmm::map_page(FB_VIRT_BASE + i * 0x1000, phys0 + i * 0x1000, flags)) return nullptr; }
+        for (uint64 i = 0; i < pages; i++) {
+            uint64 va = FB_VIRT_BASE + i * 0x1000;
+            if (vmm::translate(va) == 0) {
+                if (!vmm::map_page(va, phys0 + i * 0x1000, flags)) return nullptr;
+            }
+        }
 
         return (void*)(FB_VIRT_BASE + offset);
     }
@@ -68,35 +102,76 @@ namespace gfx {
         return true;
     }
 
-    bool enable_double_buffer(bool enable) {
-    if (!g_ready) return false;
+    bool set_mode(uint32 width, uint32 height) {
+        if (!g_ready) return false;
+        if (width < 640 || height < 480 || width > 1920 || height > 1200) return false;
+        if ((width & 7u) != 0) return false; // BGA expects XRES divisible by 8 (note: 1366 -> align or allow 1360/1368; BGA accepts 2-8px multiples depending on version)
 
-    if (!enable) {
-        if (g_back) {
+        uint16 id = bga_read(VBE_DISPI_INDEX_ID);
+        if (id < 0xB0C0 || id > 0xB0C6) {
+            return false;
+        }
+
+        bga_write(VBE_DISPI_INDEX_ENABLE, 0x00);
+        bga_write(VBE_DISPI_INDEX_XRES, (uint16)width);
+        bga_write(VBE_DISPI_INDEX_YRES, (uint16)height);
+        bga_write(VBE_DISPI_INDEX_BPP,  32);
+        bga_write(VBE_DISPI_INDEX_ENABLE, 0x01 | 0x40); // Enabled + Linear Framebuffer
+
+        // Verify hardware accepted XRES/YRES
+        uint32 actual_w = bga_read(VBE_DISPI_INDEX_XRES);
+        uint32 actual_h = bga_read(VBE_DISPI_INDEX_YRES);
+        if (actual_w == 0 || actual_h == 0) return false;
+
+        g_fb.width  = actual_w;
+        g_fb.height = actual_h;
+        g_fb.pitch  = actual_w * 4;
+
+        void* mapped = map_lfb(g_fb);
+        if (!mapped) return false;
+        g_lfb = (uint8*)mapped;
+
+        if (g_double && g_back) {
             kfree(g_back);
             g_back = nullptr;
+            enable_double_buffer(true);
+        } else {
+            g_draw = g_lfb;
         }
-        g_double = false;
-        g_draw = g_lfb;
+
+        kprintf("CPOS_GFX: switched BGA mode to %ux%u (pitch=%u)\n",
+                g_fb.width, g_fb.height, g_fb.pitch);
         return true;
     }
 
-    if (g_back) {
+    bool enable_double_buffer(bool enable) {
+        if (!g_ready) return false;
+
+        if (!enable) {
+            if (g_back) {
+                kfree(g_back);
+                g_back = nullptr;
+            }
+            g_double = false;
+            g_draw = g_lfb;
+            return true;
+        }
+
+        if (g_back) {
+            g_double = true;
+            g_draw = g_back;
+            return true;
+        }
+
+        const uint64 bytes = (uint64)g_fb.pitch * (uint64)g_fb.height;
+        g_back = (uint8*)kmalloc(bytes);
+        if (!g_back) return false;
+
+        for (uint64 i = 0; i < bytes; i++) g_back[i] = 0;
+
         g_double = true;
         g_draw = g_back;
         return true;
-    }
-
-    const uint64 bytes = (uint64)g_fb.pitch * (uint64)g_fb.height;
-    g_back = (uint8*)kmalloc(bytes);
-    if (!g_back) return false;
-
-    // clear backbuffer
-    for (uint64 i = 0; i < bytes; i++) g_back[i] = 0;
-
-    g_double = true;
-    g_draw = g_back;
-    return true;
     }
 
     void present() {
@@ -136,7 +211,6 @@ namespace gfx {
     uint32 bpp() { return g_fb.bpp; }
     bool ready() { return g_ready; }
 
-    // Primitives (32bpp)
     static inline void put32(uint8* base, uint32 x, uint32 y, uint32 pitch, uint32 c) {
         *(uint32*)(base + (uint64)y * pitch + (uint64)x * 4) = c;
     }
@@ -213,7 +287,6 @@ namespace gfx {
         vline(r.x + r.w - 1, r.y, r.h, c);
     }
 
-    // Text
     void draw_char(int32 x, int32 y, char ch, Color fg, Color bg, bool use_bg) {
         if (!g_ready) return;
 
@@ -255,7 +328,6 @@ namespace gfx {
         }
     }
 
-    // UI
     static Window g_windows[16];
     static int g_win_count = 0;
 
@@ -280,34 +352,26 @@ namespace gfx {
     static void draw_window(const Window& w) {
         if (!w.visible) return;
 
-        // Outer frame
         fill_rect(w.bounds, w.frame);
 
-        // Titlebar (top 18 px)
         Rect title{ w.bounds.x + 2, w.bounds.y + 2, w.bounds.w - 4, 18 };
         fill_rect(title, w.title_bg);
 
-        // Body
         Rect body{ w.bounds.x + 2, w.bounds.y + 2 + 18, w.bounds.w - 4, w.bounds.h - 4 - 18 };
         fill_rect(body, w.body_bg);
 
-        // Title text (8px font, vertically centered-ish)
         draw_text(title.x + 6, title.y + 5, w.title ? w.title : "Window", w.title_fg);
 
-        // Border highlight
         rect(w.bounds, Color::rgb(255,255,255));
     }
 
     void ui_draw() {
         if (!g_ready) return;
 
-        // Desktop background
         clear(Color::rgb(18, 18, 22));
 
-        // Windows (in insertion order)
         for (int i = 0; i < g_win_count; i++) draw_window(g_windows[i]);
 
-        // Bottom status bar
         const int bar_h = 24;
         Rect bar{ 0, (int32)g_fb.height - bar_h, (int32)g_fb.width, bar_h };
         fill_rect(bar, Color::rgb(20, 20, 28));
@@ -315,8 +379,6 @@ namespace gfx {
 
         draw_text(bar.x + 6, bar.y + 4, g_status_left, Color::rgb(220,220,230));
 
-        // Right text: crude right-align by strlen*8
-        // TODO: Make this cleaner
         int len = 0;
         for (const char* p = g_status_right; p && *p; ++p) len++;
         int32 rx = (int32)g_fb.width - 6 - len * 16;

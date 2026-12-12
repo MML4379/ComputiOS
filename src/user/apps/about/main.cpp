@@ -1,25 +1,14 @@
-#include <cpos/api.hpp>
-#include <cpos/syscall.hpp>
-#include <cpos/window.hpp>
+#include <cpos.h>
 #include <stdint.h>
 
 namespace {
-    constexpr const char* OS_NAME = "ComputiOS";
-    constexpr const char* OS_VERSION = "Version 0.1.0 (x86_64)";
+    constexpr const char* OS_NAME     = "ComputiOS";
+    constexpr const char* OS_VERSION  = "Version 0.1.0 (x86_64)";
     constexpr const char* LICENSE_STR = "MIT License";
-    constexpr const char* GITHUB_URL = "https://github.com/MML4379/ComputiOS";
+    constexpr const char* GITHUB_URL  = "https://github.com/MML4379/ComputiOS";
 
-    constexpr int32_t WIN_W = 480;
-    constexpr int32_t WIN_H = 330;
-
-    constexpr uint32_t COL_BG = 0xF0F0F0;
-    constexpr uint32_t COL_HEADER = 0x204A87;
-    constexpr uint32_t COL_CARD = 0xFFFFFF;
-    constexpr uint32_t COL_BORDER = 0xB8B8B8;
-    constexpr uint32_t COL_TEXT = 0x101010;
-    constexpr uint32_t COL_MUTED = 0x555555;
-    constexpr uint32_t COL_LINK = 0x1A4EA0;
-    constexpr uint32_t COL_WHITE = 0xFFFFFF;
+    constexpr int32_t WIN_W = 500;
+    constexpr int32_t WIN_H = 340;
 
     void append_str(char* buf, int& pos, int max_len, const char* s) {
         for (int i = 0; s[i] && pos < max_len - 1; i++) buf[pos++] = s[i];
@@ -49,7 +38,6 @@ namespace {
         }
         out[48] = '\0';
 
-        // Trim leading spaces some CPUs include
         int lead = 0;
         while (out[lead] == ' ') lead++;
         if (lead > 0) {
@@ -61,32 +49,18 @@ namespace {
 }
 
 int main() {
-    int64_t shm_id = cpos::sys::shm_create((uint64_t)WIN_W * WIN_H * 4);
-    if (shm_id < 0) return 1;
+    cpos::gui::Window win;
+    if (!win.create("About ComputiOS", WIN_W, WIN_H)) return 1;
 
-    auto* px = static_cast<uint32_t*>(cpos::sys::shm_map(shm_id));
-    if (!px) return 1;
+    cpos::TrueTypeFont ui_font;
+    ui_font.load_from_file("1:/cpos/system/fonts/ui.ttf");
+    cpos::TrueTypeFont* font = ui_font.valid() ? &ui_font : nullptr;
 
-    // Request window from compositor (PID 0 routes to g_compositor_pid)
-    cpos::sys::IpcMessage req{};
-    req.type = cpos::sys::MSG_WIN_CREATE;
-    req.a0 = WIN_W;
-    req.a1 = WIN_H;
-    req.a2 = (uint64_t)shm_id;
-    cpos::gui::str_copy(req.text, "About", sizeof(req.text));
-    cpos::sys::ipc_send(0, &req);
+    cpos::ui::ThemeMode mode = cpos::ui::ThemeMode::Dark;
+    cpos::ui::AccentColor accent = cpos::ui::AccentColor::Blue;
+    cpos::ui::load_appearance(&mode, &accent);
+    cpos::ui::Palette pal = cpos::ui::make_palette(mode, accent);
 
-    uint64_t win_id = 0;
-    cpos::sys::IpcMessage msg{};
-    while (cpos::sys::ipc_recv(&msg, true) > 0) {
-        if (msg.type == cpos::sys::MSG_WIN_CREATED) {
-            win_id = msg.a0;
-            break;
-        }
-    }
-    if (!win_id) return 1;
-
-    // Gather live system information
     cpos::sys::SysInfo si{};
     cpos::sys::sysinfo(&si);
 
@@ -116,49 +90,39 @@ int main() {
         append_str(res_str, p, sizeof(res_str), " (32-bit)");
     }
 
-    // Render static About layout
-    cpos::gui::Surface cv{ px, WIN_W, WIN_H, WIN_W };
-    cv.clear(COL_BG);
+    auto& cv = win.surface;
+    cv.clear(pal.win_bg);
 
-    // Top banner
-    cv.fill_rect(0, 0, WIN_W, 74, COL_HEADER);
-    cv.draw_text(20, 16, OS_NAME, COL_WHITE, 2);
-    cv.draw_text(20, 44, OS_VERSION, 0xDCE6FF, 1);
+    // Top accent banner
+    cv.fill_rect(0, 0, WIN_W, 74, pal.accent_primary);
+    cpos::ui::draw_label(cv, font, 20, 14, OS_NAME, pal.accent_text, 20.0f, 2);
+    cpos::ui::draw_label(cv, font, 20, 44, OS_VERSION, pal.accent_text, 13.0f, 1);
 
     // System info card
-    cv.fill_rect(16, 90, WIN_W - 32, 138, COL_CARD);
-    cv.draw_rect(16, 90, WIN_W - 32, 138, COL_BORDER);
+    cpos::ui::draw_card(cv, font, pal, 16, 88, WIN_W - 32, 142, "System Specifications");
 
-    auto row = [&](int32_t y, const char* label, const char* val) {
-        cv.draw_text(28, y, label, COL_MUTED, 1);
-        cv.draw_text(112, y, val, COL_TEXT, 1);
+    auto spec_row = [&](int32_t y, const char* label, const char* val, bool link = false) {
+        cpos::ui::draw_label(cv, font, 28, y, label, pal.text_secondary, 13.0f, 1);
+        uint32_t col = link ? pal.accent_primary : pal.text_primary;
+        cpos::ui::draw_label(cv, font, 124, y, val, col, 13.0f, 1);
     };
 
-    row(106, "CPU:", cpu);
-    row(130, "Memory:", mem_str);
-    row(154, "Display:", res_str);
-    row(178, "File System:", "CPFS v2");
-    row(202, "User:", user);
+    spec_row(128, "CPU:", cpu);
+    spec_row(148, "Memory:", mem_str);
+    spec_row(168, "Display:", res_str);
+    spec_row(188, "File System:", "CPFS v2");
+    spec_row(208, "User:", user);
 
-    // License & GitHub card
-    cv.fill_rect(16, 242, WIN_W - 32, 72, COL_CARD);
-    cv.draw_rect(16, 242, WIN_W - 32, 72, COL_BORDER);
+    // License & project card
+    cpos::ui::draw_card(cv, font, pal, 16, 242, WIN_W - 32, 82, "Project & License");
+    spec_row(282, "License:", LICENSE_STR);
+    spec_row(302, "GitHub:", GITHUB_URL, true);
 
-    cv.draw_text(28, 256, "License:", COL_MUTED, 1);
-    cv.draw_text(112, 256, LICENSE_STR, COL_TEXT, 1);
+    win.present();
 
-    cv.draw_text(28, 282, "GitHub:", COL_MUTED, 1);
-    cv.draw_text(112, 282, GITHUB_URL, COL_LINK, 1);
-
-    // Present frame
-    cpos::sys::IpcMessage pres{};
-    pres.type = cpos::sys::MSG_WIN_PRESENT;
-    pres.a0   = win_id;
-    cpos::sys::ipc_send(0, &pres);
-
-    // Block until compositor sends MSG_WIN_CLOSE
+    cpos::sys::IpcMessage msg{};
     while (cpos::sys::ipc_recv(&msg, true) > 0) {
-        if (msg.type == cpos::sys::MSG_WIN_CLOSE && msg.a0 == win_id) {
+        if (msg.type == cpos::sys::MSG_WIN_CLOSE && msg.a0 == win.win_id) {
             break;
         }
     }

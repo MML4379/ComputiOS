@@ -30,7 +30,7 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 - Audio/video encoding and decoding.
 - And more, as I think of things to add or get requests to add things.
 
-## How to build and run (Windows)
+## How to build and run 
 
 ### Prerequisites
 #### Windows 10/11

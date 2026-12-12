@@ -160,7 +160,17 @@ namespace elf {
 
         kfree(buf);
         if (pid >= 0) {
-            kprintf("ELF: spawned '%s' as PID %d\n", vfs_path, pid);
+            constexpr const char* DRV_PREFIX = "1:/cpos/system/drivers/";
+            bool is_driver = true;
+            for (int i = 0; DRV_PREFIX[i]; i++) {
+                if (vfs_path[i] != DRV_PREFIX[i]) { is_driver = false; break; }
+            }
+            if (is_driver) {
+                scheduler::set_caps(pid, scheduler::CAP_DRIVER);
+                kprintf("ELF: spawned UDM driver '%s' as PID %d\n", vfs_path, pid);
+            } else {
+                kprintf("ELF: spawned '%s' as PID %d\n", vfs_path, pid);
+            }
         }
         return pid;
     }

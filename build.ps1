@@ -126,6 +126,8 @@ $objs = @(
     @{ Src = "$IPC_DIR\sys_mm.cpp"; Out = "$BUILD_DIR\sys_mm.o"; Type = "cpp" },
     @{ Src = "$IPC_DIR\sys_desktop.cpp"; Out = "$BUILD_DIR\sys_desktop.o"; Type = "cpp" },
     @{ Src = "$IPC_DIR\sys_ipc.cpp"; Out = "$BUILD_DIR\sys_ipc.o"; Type = "cpp" },
+    @{ Src = "$IPC_DIR\sys_udm.cpp"; Out = "$BUILD_DIR\sys_udm.o"; Type = "cpp" },
+    
     @{ Src = "$PROC_DIR\scheduler.cpp"; Out = "$BUILD_DIR\scheduler.o"; Type = "cpp" },
     @{ Src = "$PROC_DIR\elf.cpp"; Out = "$BUILD_DIR\elf.o"; Type = "cpp" },
 
@@ -143,9 +145,11 @@ $objs = @(
 
     @{ Src = "$DRV_DIR\kdm.cpp"; Out = "$BUILD_DIR\kdm.o"; Type = "cpp" },
     @{ Src = "$DRV_DIR\pci.cpp"; Out = "$BUILD_DIR\pci.o"; Type = "cpp" },
+
     @{ Src = "$INP_DIR\ps2.cpp"; Out = "$BUILD_DIR\ps2.o"; Type = "cpp" },
     @{ Src = "$INP_DIR\ps2_kb.cpp"; Out = "$BUILD_DIR\ps2_kb.o"; Type = "cpp" },
     @{ Src = "$INP_DIR\ps2_mouse.cpp"; Out = "$BUILD_DIR\ps2_mouse.o"; Type = "cpp" },
+
     @{ Src = "$STO_DIR\ahci\ahci.cpp"; Out = "$BUILD_DIR\ahci.o"; Type = "cpp" },
 
     @{ Src = "$FS_DIR\vfs.cpp";  Out = "$BUILD_DIR\vfs.o";  Type = "cpp" },

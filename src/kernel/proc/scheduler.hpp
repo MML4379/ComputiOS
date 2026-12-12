@@ -4,6 +4,7 @@
 
 namespace scheduler {
     static constexpr int MAX_FDS = 16;
+    static constexpr uint32 CAP_DRIVER = 1u << 0;
 
     enum class State : uint8 {
         UNUSED = 0,
@@ -23,6 +24,7 @@ namespace scheduler {
     struct Process {
         uint32 pid;
         uint32 parent_pid;
+        uint32 caps;
         int64 exit_code;
         State state;
         uint64 cr3;
@@ -42,4 +44,5 @@ namespace scheduler {
     void exit_current(int64 status = 0);
     int wait_pid(int pid, int64* out_status);
     void reap();
+    void set_caps(int pid, uint32 caps);
 }

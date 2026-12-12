@@ -29,6 +29,14 @@ enum SYSCALL_NUMBER : uint64 {
     SYS_GETPID = 22,
     SYS_YIELD = 23,
     SYS_SYSINFO = 24,
+    SYS_PCI_FIND = 25,
+    SYS_PCI_CFG = 26,
+    SYS_PORT_IO = 27,
+    SYS_MAP_MMIO = 28,
+    SYS_ALLOC_DMA = 29,
+    SYS_IRQ_CTL = 30,
+    SYS_SERVICE_REG = 31,
+    SYS_SERVICE_FIND = 32,
     SYS_MAX
 };
 

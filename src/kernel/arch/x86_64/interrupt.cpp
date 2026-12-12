@@ -8,6 +8,7 @@
 #include <mm/vmm.hpp>
 #include <mm/memory_manager.hpp>
 #include <proc/scheduler.hpp>
+#include <ipc/sys_udm.hpp>
 
 extern "C" void exception_dispatch(InterruptFrame* frame) {
     if (frame->vector == 14) {
@@ -52,6 +53,8 @@ extern "C" uint64 irq_dispatch(InterruptFrame* f) {
 
     if (irq == 1 || irq == 12) {
         ps2::on_irq(irq);
+    } else if (irq != 0) {
+        udm::on_irq(irq);
     }
 
     // send EOI before switching tasks so the timer keeps firing

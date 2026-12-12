@@ -26,6 +26,14 @@ namespace cpos::sys {
     constexpr uint64_t SYS_GETPID = 22;
     constexpr uint64_t SYS_YIELD = 23;
     constexpr uint64_t SYS_SYSINFO = 24;
+    constexpr uint64_t SYS_PCI_FIND = 25;
+    constexpr uint64_t SYS_PCI_CFG = 26;
+    constexpr uint64_t SYS_PORT_IO = 27;
+    constexpr uint64_t SYS_MAP_MMIO = 28;
+    constexpr uint64_t SYS_ALLOC_DMA = 29;
+    constexpr uint64_t SYS_IRQ_CTL = 30;
+    constexpr uint64_t SYS_SERVICE_REG = 31;
+    constexpr uint64_t SYS_SERVICE_FIND = 32;
 
     constexpr uint32_t INPUT_NONE = 0;
     constexpr uint32_t INPUT_KEY = 1;
@@ -295,6 +303,68 @@ namespace cpos::sys {
         : "a"(SYS_SYSINFO), "D"(out)
         : "rcx", "r11", "memory");
         return ret;
+    }
+
+    inline int64_t syscall5(uint64_t n, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0, uint64_t a4 = 0) {
+        int64_t ret;
+        asm volatile(
+            "mov %[a3], %%r10\n\t"
+            "mov %[a4], %%r8\n\t"
+            "syscall"
+            : "=a"(ret)
+            : "a"(n), "D"(a0), "S"(a1), "d"(a2), [a3] "rm"(a3), [a4] "rm"(a4)
+            : "rcx", "r8", "r10", "r11", "memory");
+        return ret;
+    }
+
+    inline int64_t pci_find(uint16_t class_sub, uint32_t vendor_dev = 0, uint64_t idx = 0) {
+        return syscall5(SYS_PCI_FIND, class_sub, vendor_dev, idx);
+    }
+
+    inline int64_t pci_cfg_read(uint64_t bdf, uint8_t off, uint8_t sz) {
+        return syscall5(SYS_PCI_CFG, bdf, off, sz, 0, 0);
+    }
+
+    inline int64_t pci_cfg_write(uint64_t bdf, uint8_t off, uint8_t sz, uint32_t val) {
+        return syscall5(SYS_PCI_CFG, bdf, off, sz, 1, val);
+    }
+
+    inline uint32_t port_in(uint16_t port, uint8_t width) {
+        return (uint32_t)syscall5(SYS_PORT_IO, port, width, 0, 0);
+    }
+
+    inline void port_out(uint16_t port, uint8_t width, uint32_t val) {
+        syscall5(SYS_PORT_IO, port, width, 1, val);
+    }
+
+    inline void* map_mmio(uint64_t phys, uint64_t size) {
+        int64_t r = syscall5(SYS_MAP_MMIO, phys, size);
+        return r < 0 ? nullptr : reinterpret_cast<void*>(r);
+    }
+
+    inline void* alloc_dma_page(uint64_t* out_phys) {
+        int64_t r = syscall5(SYS_ALLOC_DMA, 1, reinterpret_cast<uint64_t>(out_phys));
+        return r < 0 ? nullptr : reinterpret_cast<void*>(r);
+    }
+
+    inline int64_t irq_register(uint8_t irq) { 
+        return syscall5(SYS_IRQ_CTL, irq, 0);
+    }
+
+    inline int64_t irq_ack(uint8_t irq) {
+        return syscall5(SYS_IRQ_CTL, irq, 1);
+    }
+
+    inline int64_t irq_unregister(uint8_t irq) {
+        return syscall5(SYS_IRQ_CTL, irq, 2);
+    }
+
+    inline int64_t service_register(const char* name) {
+        return syscall5(SYS_SERVICE_REG, reinterpret_cast<uint64_t>(name));
+    }
+
+    inline int64_t service_find(const char* name) {
+        return syscall5(SYS_SERVICE_FIND, reinterpret_cast<uint64_t>(name));
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

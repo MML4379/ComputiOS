@@ -165,6 +165,22 @@ extern "C" int64 sys_ipc_send(uint64 dst_pid, uint64 msg_ptr, uint64, uint64, ui
     return 0;
 }
 
+extern "C" void ipc_kernel_send(uint32 dst_pid, uint32 type, uint64 a0) {
+    if (dst_pid == 0 || dst_pid >= MAX_PROCS) return;
+
+    Inbox& box = g_inboxes[dst_pid];
+    if (box.count >= INBOX_CAP) return;
+
+    IpcMessage msg{};
+    msg.sender_pid = 0;
+    msg.type = type;
+    msg.a0 = a0;
+
+    box.msgs[box.tail] = msg;
+    box.tail = (box.tail + 1) % INBOX_CAP;
+    box.count++;
+}
+
 extern "C" int64 sys_sysinfo(uint64 out_ptr, uint64, uint64, uint64, uint64) {
     if (!out_ptr) return -1;
     auto* out = reinterpret_cast<SysInfo*>(out_ptr);

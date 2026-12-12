@@ -11,7 +11,7 @@ extern "C" uint64 g_current_kstack = 0;
 extern "C" uint8 kernel_stack_top[];
 
 namespace scheduler {
-    static constexpr int MAX_PROCS  = 32;
+    static constexpr int MAX_PROCS = 32;
     static constexpr size_t KSTACK_SIZE = 16384; // 16 KiB per-task kernel stack
     static constexpr uint64 USER_CODE = 0x0000008000000000ull; // pml4[1]
     static constexpr uint64 USER_STACK = 0x0000008000010000ull;
@@ -217,6 +217,15 @@ namespace scheduler {
         }
     }
 
+    void set_caps(int pid, uint32 caps) {
+        for (int i = 0; i < MAX_PROCS; i++) {
+            if (g_procs[i].state != State::UNUSED && (int)g_procs[i].pid == pid) {
+                g_procs[i].caps = caps;
+                return;
+            }
+        }
+    }
+
     Process* current() {
         return &g_procs[g_current];
     }
@@ -270,5 +279,5 @@ namespace scheduler {
 
         if (out_status) *out_status = code;
         return pid;
-    }
+    }   
 }

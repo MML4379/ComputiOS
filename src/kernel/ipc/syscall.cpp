@@ -25,6 +25,14 @@ extern "C" int64 sys_ipc_recv(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_getpid(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_yield(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_sysinfo(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_pci_find(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_pci_cfg(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_port_io(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_map_mmio(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_alloc_dma(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_irq_ctl(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_service_reg(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_service_find(uint64, uint64, uint64, uint64, uint64);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -51,7 +59,15 @@ static syscall_fn table[SYS_MAX] = {
     sys_ipc_recv,
     sys_getpid,
     sys_yield,
-    sys_sysinfo
+    sys_sysinfo,
+    sys_pci_find,
+    sys_pci_cfg,
+    sys_port_io,
+    sys_map_mmio,
+    sys_alloc_dma,
+    sys_irq_ctl,
+    sys_service_reg,
+    sys_service_find
 };
 
 extern "C" int64 syscall_dispatch(uint64 num, uint64 a, uint64 b, uint64 c, uint64 d, uint64 e) {

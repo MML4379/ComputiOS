@@ -151,12 +151,9 @@ extern "C" void kernel_main() {
         kputs("CPOS_GFX: Initialization failed!");
         while (1) asm volatile("hlt");
     }
-    gfx::enable_double_buffer(true);
 
     elf::spawn("1:/cpos/system/drivers/ac97.elf");
     elf::spawn("1:/cpos/system/login.elf");
-
-    gfx::present();
 
     // 9. Interrupts on
     asm volatile("sti");

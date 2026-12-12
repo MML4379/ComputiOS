@@ -35,9 +35,6 @@ namespace cpos::sys {
     constexpr uint64_t SYS_SERVICE_REG = 31;
     constexpr uint64_t SYS_SERVICE_FIND = 32;
     constexpr uint64_t SYS_STATFS = 33;
-    constexpr uint64_t SYS_SERVICE_REG = 31;
-    constexpr uint64_t SYS_SERVICE_FIND = 32;
-    constexpr uint64_t SYS_STATFS = 33;
     constexpr uint64_t SYS_SET_TIME = 34;
     constexpr uint64_t SYS_FB_SET_MODE = 35;
 

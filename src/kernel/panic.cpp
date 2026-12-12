@@ -23,7 +23,6 @@ namespace {
     void draw_rsod(uint32 code, const char* detail, uint64 p1, uint64 p2, uint64 p3, uint64 p4) {
         if (!gfx::ready()) return;
 
-        gfx::enable_double_buffer(false);
         const gfx::Color RED = gfx::Color::hex(0x8B0000);
         const gfx::Color WHITE = gfx::Color::hex(0xFFFFFF);
         gfx::clear(RED);

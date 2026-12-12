@@ -7,6 +7,7 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 
 ## What I've built so far
 - A custom BIOS bootloader that sets up long mode, paging, VBE video, and loads the kernel.
+- A revised loader (`cposload`) that loads the kernel from the filesystem rather than just loading 33 sectors off the disk with `INT 0x13`
 - A 64-bit higher-half kernel with GDT, TSS, IDT, exception handling, COM1 serial logging, and a PIC tick system.
 - Physical memory manager (E820-based), virtual memory manager (4 GiB identity map + per-process address spaces), and a 256 MiB kernel heap.
 - A device/driver manager (KDM) with PCI bus scanning that binds devices to drivers on boot.
@@ -18,10 +19,12 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 - A **Ring 3 Desktop Compositor** (`desktop.elf`) with dirty-rectangle rendering, shared-memory window blitting, Z-ordering, draggable windows, taskbar, launcher menu, and power controls.
 - A **First-Boot Profile Wizard & Login Manager** (`login.elf`) supporting multi-user profiles, optional hashed passwords, session persistence, and logging out/switching users.
 - Standalone Ring 3 apps (**Terminal** and **File Manager**) built on a shared userspace GUI toolkit.
+- Local APIC timer with I/O APIC.
+- A user-level driver model (capability-gated MMIO, port I/O, and IRQ-to-IPC forwarding).
+- Red screen of death (its very similar to the Windows BSOD in terms of its purpose, in fact it was inspired by the Windows Vista/7 BSOD).
 
 ## What I'm planning to add in the future (in no particular order)
-- Migrating from the legacy 8259 PIC to the Local APIC timer and I/O APIC, plus thread support in the scheduler.
-- A user-level driver model (capability-gated MMIO, port I/O, and IRQ-to-IPC forwarding).
+- Thread support in the scheduler.
 - A FAT32 driver and a standard `libc` (like `mlibc`) for porting existing apps.
 - More built-in userspace apps (`Notes`, `Settings`, etc.).
 - A USB HID driver for keyboards, mice, controllers, and such.

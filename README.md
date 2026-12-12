@@ -22,10 +22,15 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 - Local APIC timer with I/O APIC.
 - A user-level driver model (capability-gated MMIO, port I/O, and IRQ-to-IPC forwarding).
 - Red screen of death (its very similar to the Windows BSOD in terms of its purpose, in fact it was inspired by the Windows Vista/7 BSOD).
+- AC97 Driver
+- Very clean UI library
+- A start to libc
 
 ## What I'm planning to add in the future (in no particular order)
 - Thread support in the scheduler.
-- A FAT32 driver and a standard `libc` (like `mlibc`) for porting existing apps.
+- A fat32 driver
+- Finishing libc
+- Refactoring the kernel 
 - More built-in userspace apps (`Notes`, `Settings`, etc.).
 - A USB HID driver for keyboards, mice, controllers, and such.
 - UEFI boot support (written myself, of course).

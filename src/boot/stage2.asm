@@ -3,7 +3,8 @@
 [org 0x8000]
 
 KERNEL_LBA_START equ 33 ; where Makefile dd's kernel.bin
-KERNEL_SECTOR_COUNT equ 128 ; 128 * 512 = 64 KiB max kernel size
+KERNEL_SECTOR_COUNT equ 512 ; 512 * 512 = 256 KiB max kernel size
+KERNEL_CHUNK_SECS equ 64 ; 64 sectors = 32KiB per read
 
 KERNEL_LOAD_REAL equ 0x00010000 ; where BIOS loads kernel (real mode)
 KERNEL_PHYS equ 0x00100000 ; final kernel location (identity-mapped)
@@ -28,17 +29,27 @@ start_stage2:
     mov si, msg_stage2_real
     call print_string_16
 
-    mov word [dap_num_sectors], KERNEL_SECTOR_COUNT
+    ; Load kernel in 64-sector (32 KiB) chunks into 0x1000:0000 .. 0x4800:7FFF
+    mov cx, KERNEL_SECTOR_COUNT / KERNEL_CHUNK_SECS
     mov word [dap_buffer_offset], 0x0000
-    mov word [dap_buffer_segment], 0x1000 
+    mov word [dap_buffer_segment], 0x1000
     mov dword [dap_lba_low], KERNEL_LBA_START
     mov dword [dap_lba_high], 0
 
+.load_kernel_loop:
+    push cx
+    mov word [dap_num_sectors], KERNEL_CHUNK_SECS
     mov si, disk_address_packet
     mov dl, [boot_drive]
     mov ah, 0x42
     int 0x13
     jc kernel_disk_error
+    pop cx
+
+    add word [dap_buffer_segment], (KERNEL_CHUNK_SECS * 512) >> 4 ; + 32 KiB
+    add dword [dap_lba_low], KERNEL_CHUNK_SECS
+    dec cx
+    jnz .load_kernel_loop
 
     call vbe_set_best_mode
 
@@ -367,7 +378,7 @@ protected_mode_entry:
     ; setup static page tables
     ; Enable PAE (CR4.PAE = 1)
     mov eax, cr4
-    or  eax, 1 << 5
+    or eax, 1 << 5
     mov cr4, eax
 
     ; Load PML4 base into CR3
@@ -377,12 +388,12 @@ protected_mode_entry:
     ; Enable Long Mode (LME) via IA32_EFER (MSR 0xC0000080)
     mov ecx, 0xC0000080         ; IA32_EFER
     rdmsr
-    or  eax, 1 << 8             ; set LME (bit 8)
+    or eax, 1 << 8             ; set LME (bit 8)
     wrmsr
 
     ; Enable paging
     mov eax, cr0
-    or  eax, 1 << 31
+    or eax, 1 << 31
     mov cr0, eax
 
     ; Far jump to 64-bit code segment

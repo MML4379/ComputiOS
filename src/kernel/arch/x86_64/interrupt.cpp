@@ -1,5 +1,6 @@
 #include "interrupt.hpp"
 #include "pic.hpp"
+#include "apic.hpp"
 #include <drivers/input/ps2.hpp>
 #include <libk/kprint.hpp>
 #include <panic.hpp>
@@ -53,8 +54,12 @@ extern "C" uint64 irq_dispatch(InterruptFrame* f) {
         ps2::on_irq(irq);
     }
 
-    // send EOI before switching tasks so the PIC keeps firing IRQ 0
-    pic_send_eoi(irq);
+    // send EOI before switching tasks so the timer keeps firing
+    if (apic::enabled()) {
+        apic::eoi();
+    } else if (irq < 16) {
+        pic_send_eoi(irq);
+    }
 
     if (irq == 0) {
         return scheduler::schedule(f);

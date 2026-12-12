@@ -27,6 +27,8 @@
 #include <fs/vfs.hpp>
 #include <fs/cpfs.hpp>
 #include <proc/elf.hpp>
+#include <arch/x86_64/acpi.hpp>
+#include <arch/x86_64/apic.hpp>
 
 #define FB_INFO_PHYS 0x0008F000
 
@@ -76,8 +78,11 @@ extern "C" void kernel_main() {
 
     // 4. Interrupt routing
     pic_remap();
-    outb(0x21, 0xF8);
-    outb(0xA1, 0xEF);
+    if (!apic::init(1000)) {
+        // fallback to PIC if APIC bring up fails
+        outb(0x21, 0xF8);
+        outb(0xA1, 0xEF);
+    }
 
     // 5. Syscalls
     syscall_init();

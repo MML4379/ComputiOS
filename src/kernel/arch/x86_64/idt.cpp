@@ -7,6 +7,7 @@ extern "C" void *isr_stub_table[];
 
 extern "C" void exception_dispatch(InterruptFrame* frame);
 extern "C" uint64 irq_dispatch(InterruptFrame* frame);
+extern "C" void isr_spurious();
 
 static IdtEntry idt[256];
 static IdtDescriptor idt_desc;
@@ -27,9 +28,10 @@ static void set_gate(int vec, void* handler, uint8 ist = 0) {
 }
 
 void idt_init() {
-    for (int i = 0; i < 48; i++) {
+    for (int i = 0; i < 80; i++) {
         set_gate(i, isr_stub_table[i], (i == 8 || i == 14) ? 1 : 0);
     }
+    set_gate(0xFF, (void*)isr_spurious, 0);
 
     idt_desc = { sizeof(idt) - 1, (uint64)&idt };
     idt_flush((uint64)&idt_desc);

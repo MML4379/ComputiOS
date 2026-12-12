@@ -3,6 +3,7 @@ default rel
 
 global idt_flush
 global isr_stub_table
+global isr_spurious
 
 extern exception_dispatch
 extern irq_dispatch
@@ -83,6 +84,9 @@ isr%1:
     iretq
 %endmacro
 
+isr_spurious:
+    iretq
+
 %assign i 0
 %rep 32
     %if i == 8 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 17
@@ -94,7 +98,7 @@ isr%1:
 %endrep
 
 %assign i 32
-%rep 16
+%rep 48
     IRQ i
     %assign i i+1
 %endrep
@@ -102,7 +106,7 @@ isr%1:
 section .data
 isr_stub_table:
 %assign i 0
-%rep 48
+%rep 80
     dq isr%+i
     %assign i i+1
 %endrep

@@ -116,6 +116,8 @@ $objs = @(
     @{ Src = "$ARCH_DIR\serial.cpp"; Out = "$BUILD_DIR\serial.o"; Type = "cpp" },
     @{ Src = "$ARCH_DIR\syscall_entry.asm"; Out = "$BUILD_DIR\syscall_entry.o"; Type = "asm" },
     @{ Src = "$ARCH_DIR\syscall_init.cpp"; Out = "$BUILD_DIR\syscall_init.o"; Type = "cpp" },
+    @{ Src = "$ARCH_DIR\acpi.cpp"; Out = "$BUILD_DIR\acpi.o"; Type = "cpp" },
+    @{ Src = "$ARCH_DIR\apic.cpp"; Out = "$BUILD_DIR\apic.o"; Type = "cpp" },
 
     @{ Src = "$IPC_DIR\syscall.cpp"; Out = "$BUILD_DIR\syscall.o"; Type = "cpp" },
     @{ Src = "$IPC_DIR\sys_fs.cpp"; Out = "$BUILD_DIR\sys_fs.o"; Type = "cpp" },

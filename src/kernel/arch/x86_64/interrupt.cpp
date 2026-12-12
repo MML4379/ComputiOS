@@ -15,37 +15,31 @@ extern "C" void exception_dispatch(InterruptFrame* frame) {
         auto info = decode_pf(frame->error);
         uint64 cr2;
         asm volatile("mov %%cr2, %0" : "=r"(cr2));
-        if (info.reserved) panic("#PF: reserved bit violation");
-        if (info.present) panic("#PF: protection violation");
-        if (!info.present &&
-            cr2 >= KERNEL_HEAP_START &&
-            cr2 < KERNEL_HEAP_END) {
-                uint64 page = cr2 & ~0xFFF;
 
-                uint64 phys = (uint64)pmm::alloc_frame();
-                if (!phys) panic("Out of memory in PF handler!");
-
-                vmm::map_page(page, phys, vmm::PAGE_PRESENT | vmm::PAGE_RW);
-
-                return;
+        if (info.reserved) {
+            panic_stop(stop::MM_PF_RESERVED_BIT, "Page fault: reserved bit violation", cr2, frame->error, frame->rip, frame->rsp);
+        }
+        if (info.present) {
+            panic_stop(stop::MM_PF_PROTECTION, "Page fault: protection violation", cr2, frame->error, frame->rip, frame->rsp);
+        }
+        if (!info.present && cr2 >= KERNEL_HEAP_START && cr2 < KERNEL_HEAP_END) {
+            uint64 page = cr2 & ~0xFFFULL;
+            uint64 phys = (uint64)pmm::alloc_frame();
+            if (!phys) {
+                panic_stop(stop::MM_OUT_OF_MEMORY, "Out of physical memory in #PF handler", cr2, frame->error, frame->rip, frame->rsp);
             }
+            vmm::map_page(page, phys, vmm::PAGE_PRESENT | vmm::PAGE_RW);
+            return;
+        }
 
-        kputs("PAGE FAULT");
-        kprintf("  addr: %x", cr2);
-        kprintf("  err : %x", frame->error);
-        kprintf("  rip : %x", frame->rip);
-
-        // nevermind, halt the system. 
-        // This function spammed when just returning, so halt the system. Not like you can recover from a page fault.
-        for (;;) asm volatile("cli; hlt");
+        panic_stop(stop::CPU_PAGE_FAULT, "Unhandled page fault", cr2, frame->error, frame->rip, frame->rsp);
     }
 
-    kprintf("EXCEPTION vec=%d err=%x rip=%x cs=%x ss=%x rsp=%x\n",
-        frame->vector, frame->error, frame->rip, frame->cs, frame->ss, frame->rsp);
-        uint64* st = reinterpret_cast<uint64*>(frame->rsp);
-    kprintf("  iretq frame: rip=%x cs=%x rflags=%x rsp=%x ss=%x\n",
-        st[0], st[1], st[2], st[3], st[4]);
-    panic("Unhandled exception");
+    uint32 code = stop::CPU_UNHANDLED_EXCEPTION;
+    if (frame->vector < 32) {
+        code = stop::make(stop::CAT_CPU, (uint16)frame->vector);
+    }
+    panic_stop(code, "Unhandled CPU exception", frame->vector, frame->error, frame->rip, frame->rsp);
 }
 
 extern "C" uint64 irq_dispatch(InterruptFrame* f) {

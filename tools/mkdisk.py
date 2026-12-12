@@ -25,16 +25,16 @@ def write_cpfs_volume(
 
     journal_start = 1
     journal_blocks = 64
-    bitmap_start = journal_start + journal_blocks  # Block 65
+    bitmap_start = journal_start + journal_blocks # Block 65
     bitmap_blocks = math.ceil(total_blocks / 32768.0)
     inode_start = bitmap_start + bitmap_blocks
-    inode_blocks = 256  # 4096 inodes (16 per block)
+    inode_blocks = 256 # 4096 inodes (16 per block)
     data_start = inode_start + inode_blocks
 
     bitmap_buf = bytearray(bitmap_blocks * BLOCK_SIZE)
     inode_buf = bytearray(inode_blocks * BLOCK_SIZE)
 
-    next_inode_id = 2  # 0 = reserved, 1 = root dir
+    next_inode_id = 2 # 0 = reserved, 1 = root dir
     next_data_block = data_start
 
     def set_block_used(blk: int) -> None:
@@ -167,7 +167,7 @@ def write_cpfs_volume(
         journal_blocks, # journal_blocks
         0, # journal_seq
         bitmap_start, # bitmap_start
-        bitmap_blocks,# bitmap_blocks
+        bitmap_blocks, # bitmap_blocks
         inode_start, # inode_start
         inode_blocks, # inode_blocks
         inode_count, # inode_count
@@ -189,7 +189,6 @@ def main() -> int:
         f.truncate(DISK_SIZE_BYTES)
         write_bytes_at_sector(f, build_dir / "stage1.bin", 0)
         write_bytes_at_sector(f, build_dir / "stage2.bin", 1)
-        write_bytes_at_sector(f, build_dir / "kernel.bin", 33)
 
         write_cpfs_volume(
             f,
@@ -201,6 +200,7 @@ def main() -> int:
                 "apps",
             ],
             files={
+                "cpos/system/cposkrnl.bin": build_dir / "kernel.bin",
                 "cpos/system/login.elf": user_build / "login.elf",
                 "cpos/system/desktop.elf": user_build / "desktop.elf",
                 "apps/ComputiOS/Terminal/terminal.elf": user_build / "terminal.elf",

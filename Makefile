@@ -151,6 +151,11 @@ QEMU_FLAGS := \
 	-rtc base=localtime \
 	$(QEMU_ACCEL)
 
+BOOT_CFLAGS := \
+	--target=i386-unknown-none-elf \
+	-m32 -std=gnu++17 -ffreestanding -fno-exceptions -fno-rtti \
+	-fno-pie -mno-mmx -mno-sse -mno-sse2 -Os -Wall -Wextra
+
 .PHONY: all run clean
 
 all: $(DISK_IMG)
@@ -159,9 +164,20 @@ $(STAGE1_BIN): $(BOOT_DIR)/stage1.asm
 	@mkdir -p $(dir $@)
 	$(NASM) -f bin $< -o $@
 
-$(STAGE2_BIN): $(BOOT_DIR)/stage2.asm
+$(BUILD_DIR)/cposload_entry.o: $(BOOT_DIR)/cposload_entry.asm
 	@mkdir -p $(dir $@)
-	$(NASM) -f bin $< -o $@
+	$(NASM) -f elf32 $< -o $@
+
+$(BUILD_DIR)/cposload.o: $(BOOT_DIR)/cposload.cpp
+	@mkdir -p $(dir $@)
+	$(CLANGXX) $(BOOT_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/cposload.elf: $(BUILD_DIR)/cposload_entry.o $(BUILD_DIR)/cposload.o $(BOOT_DIR)/cposload.ld
+	$(LLD) -m elf_i386 -nostdlib --no-pie -T $(BOOT_DIR)/cposload.ld \
+		$(BUILD_DIR)/cposload_entry.o $(BUILD_DIR)/cposload.o -o $@
+
+$(STAGE2_BIN): $(BUILD_DIR)/cposload.elf
+	$(OBJCOPY) -O binary $< $@
 
 $(OBJ_DIR)/%.asm.o: $(SRC_DIR)/%.asm
 	@mkdir -p $(dir $@)

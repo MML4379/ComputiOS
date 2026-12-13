@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 BLOCK_SIZE = 4096
-DISK_SIZE_BYTES = 32 * 1024 * 1024
+DISK_SIZE_BYTES = 512 * 1024 * 1024
 
 
 def write_bytes_at_sector(f, input_path: Path, sector_offset: int) -> None:
@@ -182,7 +182,9 @@ def write_cpfs_volume(
 
 def main() -> int:
     build_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("build")
+    src_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("src")
     user_build = build_dir / "user"
+    assets_dir = src_dir / "assets"
     img_path = build_dir / "disk.img"
 
     with open(img_path, "wb+") as f:
@@ -196,6 +198,8 @@ def main() -> int:
             total_blocks=130816,
             directories=[
                 "cpos/system/drivers",
+                "cpos/system/fonts",
+                "cpos/system/cursors",
                 "users",
                 "apps",
             ],
@@ -203,9 +207,13 @@ def main() -> int:
                 "cpos/system/cposkrnl.bin": build_dir / "kernel.bin",
                 "cpos/system/login.elf": user_build / "login.elf",
                 "cpos/system/desktop.elf": user_build / "desktop.elf",
+                "cpos/system/fonts/ui.ttf": assets_dir / "fonts/Inter-Regular.ttf",
+                "cpos/system/cursors/arrow.bmp": assets_dir / "cursors/arrow.bmp",
                 "apps/ComputiOS/Terminal/terminal.elf": user_build / "terminal.elf",
                 "apps/ComputiOS/FileManager/fm.elf": user_build / "file_manager.elf",
                 "apps/ComputiOS/About/about.elf": user_build / "about.elf",
+                "apps/ComputiOS/Settings/settings.elf": user_build / "settings.elf",
+                "cpos/system/drivers/ac97.elf": user_build / "ac97.elf",
             },
         )
 

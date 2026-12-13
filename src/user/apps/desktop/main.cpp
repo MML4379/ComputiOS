@@ -83,7 +83,8 @@ namespace {
         for (int i = 0; i < max_wins; i++) {
             if (!wins[i].used) continue;
             if (cpos::gui::str_eq(wins[i].title, "File Manager") ||
-                cpos::gui::str_eq(wins[i].title, "Terminal")) {
+                cpos::gui::str_eq(wins[i].title, "Terminal") ||
+                cpos::gui::str_eq(wins[i].title, "Settings")) {
                 continue;
             }
             bool already = false;
@@ -127,55 +128,8 @@ namespace {
         }
     }
 
-    void append_uint(char* buf, int& pos, uint32_t v, bool pad2 = false) {
-        char tmp[12];
-        int len = 0;
-        if (v == 0) tmp[len++] = '0';
-        else { while (v > 0) { tmp[len++] = (char)('0' + (v % 10)); v /= 10; } }
-        if (pad2 && len < 2) buf[pos++] = '0';
-        for (int i = len - 1; i >= 0; i--) buf[pos++] = tmp[i];
-    }
-
-    void format_clock(const cpos::sys::RtcTime& t, char* out) {
-        int p = 0;
-        uint32_t hr = t.hour % 12;
-        if (hr == 0) hr = 12;
-        append_uint(out, p, hr, false);
-        out[p++] = ':';
-        append_uint(out, p, t.minute, true);
-        out[p++] = ' ';
-        out[p++] = (t.hour >= 12) ? 'P' : 'A';
-        out[p++] = 'M';
-        out[p++] = ' ';
-        out[p++] = ' ';
-        append_uint(out, p, t.month, false);
-        out[p++] = '/';
-        append_uint(out, p, t.day, false);
-        out[p++] = '/';
-        append_uint(out, p, t.year, false);
-        out[p] = '\0';
-    }
-
-    void draw_cursor(cpos::gui::Surface& cv, int32_t mx, int32_t my) {
-        static constexpr const char* SHAPE[12] = {
-            "X           ", "XX          ", "X.X         ", "X..X        ",
-            "X...X       ", "X....X      ", "X.....X     ", "X......X    ",
-            "X....XXX    ", "X..X..X     ", "X.X X..X    ", "XX   XX     "
-        };
-        for (int r = 0; r < 12; r++) {
-            for (int c = 0; c < 12; c++) {
-                char p = SHAPE[r][c];
-                if (p == ' ') continue;
-                int32_t px = mx + c, py = my + r;
-                if (px >= 0 && py >= 0 && px < cv.w && py < cv.h) {
-                    cv.pixels[(uint64_t)py * cv.stride + px] = (p == 'X') ? 0x000000 : 0xFFFFFF;
-                }
-            }
-        }
-    }
-
     void blit_surface(cpos::gui::Surface& dst, const uint32_t* src,
-                    int32_t dx, int32_t dy, int32_t sw, int32_t sh) {
+                      int32_t dx, int32_t dy, int32_t sw, int32_t sh) {
         int32_t min_x = (dst.clip_x0 > 0) ? dst.clip_x0 : 0;
         int32_t max_x = (dst.clip_x1 > 0 && dst.clip_x1 < dst.w) ? dst.clip_x1 : dst.w;
         int32_t min_y = (dst.clip_y0 > TOP_BAR_H) ? dst.clip_y0 : TOP_BAR_H;
@@ -198,7 +152,7 @@ namespace {
     }
 
     void present_rect(uint32_t* lfb, const uint32_t* back, int32_t w, int32_t h, int32_t stride,
-                    int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+                      int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
         if (x0 < 0) x0 = 0;
         if (y0 < 0) y0 = 0;
         if (x1 > w) x1 = w;
@@ -237,6 +191,10 @@ int main() {
     cpos::ui::AccentColor accent = cpos::ui::AccentColor::Blue;
     cpos::ui::load_appearance(&mode, &accent);
     cpos::ui::Palette pal = cpos::ui::make_palette(mode, accent);
+
+    int32_t tz_minutes = -300;
+    bool use_24h = false;
+    cpos::ui::load_time_config(&tz_minutes, &use_24h);
 
     char active_user[32];
     cpos::gui::get_active_user(active_user, sizeof(active_user));
@@ -319,7 +277,10 @@ int main() {
     auto mark_all = [&]() { mark_dirty(0, 0, cv.w, cv.h); };
     mark_all();
 
-    cpos::print("desktop: Ring 3 Compositor ready\n");
+    cpos::ui::CursorImage cursor{};
+    cpos::ui::load_cursor_bmp("1:/cpos/system/cursors/arrow.bmp", &cursor);
+    int32_t cur_dirty_w = (cursor.valid() ? cursor.width : 16) + 8;
+    int32_t cur_dirty_h = (cursor.valid() ? cursor.height : 16) + 8;
 
     for (;;) {
         cpos::sys::IpcMessage msg{};
@@ -393,8 +354,8 @@ int main() {
                 if (mx >= cv.w) mx = cv.w - 1;
                 if (my >= cv.h) my = cv.h - 1;
 
-                mark_dirty(old_mx - 4, old_my - 4, 24, 24);
-                mark_dirty(mx - 4, my - 4, 24, 24);
+                mark_dirty(old_mx - cursor.hot_x - 2, old_my - cursor.hot_y - 2, cur_dirty_w, cur_dirty_h);
+                mark_dirty(mx - cursor.hot_x - 2, my - cursor.hot_y - 2, cur_dirty_w, cur_dirty_h);
                 if (menu_open) mark_dirty(0, TOP_BAR_H, 290, 350);
 
                 bool left = (ev.buttons & 1u) != 0;
@@ -422,13 +383,16 @@ int main() {
                     if (menu_open) {
                         int32_t my0 = TOP_BAR_H, mw = 280, mh = 340;
                         if (hit(mx, my, 0, my0, mw, mh)) {
-                            if (hit(mx, my, 16, my0 + 48, 56, 56)) {
+                            if (hit(mx, my, 12, my0 + 48, 56, 56)) {
                                 cpos::sys::spawn("1:/apps/ComputiOS/FileManager/fm.elf");
                                 menu_open = power_open = false;
-                            } else if (hit(mx, my, 84, my0 + 48, 56, 56)) {
+                            } else if (hit(mx, my, 76, my0 + 48, 56, 56)) {
                                 cpos::sys::spawn("1:/apps/ComputiOS/Terminal/terminal.elf");
                                 menu_open = power_open = false;
-                            } else if (hit(mx, my, 152, my0 + 48, 56, 56)) {
+                            } else if (hit(mx, my, 140, my0 + 48, 56, 56)) {
+                                cpos::sys::spawn("1:/apps/ComputiOS/Settings/settings.elf");
+                                menu_open = power_open = false;
+                            } else if (hit(mx, my, 204, my0 + 48, 56, 56)) {
                                 cpos::sys::spawn("1:/apps/ComputiOS/About/about.elf");
                                 menu_open = power_open = false;
                             } else if (hit(mx, my, 0, my0 + mh - 40, mw, 40)) {
@@ -512,6 +476,7 @@ int main() {
         if (++poll_ticks >= 200) {
             poll_ticks = 0;
             cpos::sys::get_time(&rtc);
+
             cpos::ui::ThemeMode new_mode = mode;
             cpos::ui::AccentColor new_accent = accent;
             cpos::ui::load_appearance(&new_mode, &new_accent);
@@ -521,9 +486,33 @@ int main() {
                 pal = cpos::ui::make_palette(mode, accent);
                 mark_all();
             }
-            if (rtc.minute != last_minute) {
+
+            int32_t new_tz = tz_minutes;
+            bool new_24h = use_24h;
+            cpos::ui::load_time_config(&new_tz, &new_24h);
+            if (new_tz != tz_minutes || new_24h != use_24h || rtc.minute != last_minute) {
+                tz_minutes = new_tz;
+                use_24h = new_24h;
                 last_minute = rtc.minute;
                 mark_dirty(cv.w - 260, 0, 260, TOP_BAR_H);
+            }
+
+            cpos::sys::FbInfo cur_fb{};
+            if (cpos::sys::fb_info(&cur_fb) == 0 &&
+                ((int32_t)cur_fb.width != cv.w || (int32_t)cur_fb.height != cv.h)) {
+                int32_t new_stride = (cur_fb.pitch >= cur_fb.width * 4)
+                                     ? (int32_t)(cur_fb.pitch / 4) : (int32_t)cur_fb.width;
+                uint64_t new_bytes = (uint64_t)new_stride * cur_fb.height * 4ULL;
+                auto* new_back = static_cast<uint32_t*>(cpos::sys::mmap(new_bytes));
+                if (new_back) {
+                    cpos::sys::munmap(back, back_bytes);
+                    back = new_back;
+                    back_bytes = new_bytes;
+                    cv = { back, (int32_t)cur_fb.width, (int32_t)cur_fb.height, new_stride };
+                    if (mx >= cv.w) mx = cv.w - 1;
+                    if (my >= cv.h) my = cv.h - 1;
+                    mark_all();
+                }
             }
         }
 
@@ -572,7 +561,7 @@ int main() {
         cpos::ui::draw_label(cv, font_ptr, 14, 8, "ComputiOS", pal.text_primary, 15.0f, 2);
 
         char clock_str[32];
-        format_clock(rtc, clock_str);
+        cpos::ui::format_clock_str(rtc, tz_minutes, use_24h, clock_str);
         int32_t clk_w = cpos::ui::measure_label(font_ptr, clock_str, 14.0f, 2);
         cpos::ui::draw_label(cv, font_ptr, cv.w - clk_w - 16, 9, clock_str,
                              pal.text_secondary, 14.0f, 2);
@@ -587,8 +576,13 @@ int main() {
                                  pal.text_primary, 15.0f, 2);
 
             struct Tile { int32_t x; const char* tag; };
-            Tile tiles[3] = { { 16, "FM" }, { 84, "TERM" }, { 152, "INFO" } };
-            for (int t = 0; t < 3; t++) {
+            Tile tiles[4] = {
+                { 12, "FM" },
+                { 76, "TERM" },
+                { 140, "SET" },
+                { 204, "INFO" }
+            };
+            for (int t = 0; t < 4; t++) {
                 bool hov = hit(mx, my, tiles[t].x, my0 + 48, 56, 56);
                 cv.fill_rect(tiles[t].x, my0 + 48, 56, 56, hov ? pal.row_hover : pal.card_bg);
                 cv.draw_rect(tiles[t].x, my0 + 48, 56, 56, hov ? pal.accent_primary : pal.border);
@@ -601,9 +595,9 @@ int main() {
                 int32_t py = my0 + mh - 40 - 96;
                 cv.fill_rect(0, py, mw, 96, pal.sidebar_bg);
                 cv.draw_rect(0, py, mw, 96, pal.border);
-                cpos::ui::draw_label(cv, font_ptr, 16, py + 9,  "Shut Down", pal.text_primary, 14.0f, 2);
-                cpos::ui::draw_label(cv, font_ptr, 16, py + 41, "Restart",   pal.text_primary, 14.0f, 2);
-                cpos::ui::draw_label(cv, font_ptr, 16, py + 73, "Log Out",   pal.text_primary, 14.0f, 2);
+                cpos::ui::draw_label(cv, font_ptr, 16, py + 9, "Shut Down", pal.text_primary, 14.0f, 2);
+                cpos::ui::draw_label(cv, font_ptr, 16, py + 41, "Restart", pal.text_primary, 14.0f, 2);
+                cpos::ui::draw_label(cv, font_ptr, 16, py + 73, "Log Out", pal.text_primary, 14.0f, 2);
             }
             cv.fill_rect(0, my0 + mh - 40, mw, 40, pal.sidebar_bg);
             cv.draw_rect(0, my0 + mh - 40, mw, 40, pal.border);
@@ -643,7 +637,7 @@ int main() {
             }
         }
 
-        draw_cursor(cv, mx, my);
+        cpos::ui::draw_cursor_image(cv, cursor, mx, my);
         present_rect(lfb, back, cv.w, cv.h, cv.stride, dx0, dy0, dx1, dy1);
         dirty = false;
     }

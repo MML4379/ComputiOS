@@ -1,44 +1,61 @@
-#include <cpos/api.hpp>
-#include <cpos/syscall.hpp>
-#include <cpos/window.hpp>
+#include <cpos.h>
 #include <stdint.h>
 
 namespace {
-    constexpr uint32_t COL_BG       = 0x2A32C6;
-    constexpr uint32_t COL_BAR      = 0xC6C6C6;
-    constexpr uint32_t COL_CARD     = 0xE6E6E6;
-    constexpr uint32_t COL_TITLE    = 0x204A87;
-    constexpr uint32_t COL_INPUT    = 0xFFFFFF;
-    constexpr uint32_t COL_FOCUS    = 0x204A87;
-    constexpr uint32_t COL_BORDER   = 0x505050;
-    constexpr uint32_t COL_BTN      = 0x2E65B8;
-    constexpr uint32_t COL_BTN_SEC  = 0xB8B8B8;
-    constexpr uint32_t COL_TEXT     = 0x101010;
-    constexpr uint32_t COL_WHITE    = 0xFFFFFF;
-    constexpr uint32_t COL_ERR      = 0xB82020;
-
     constexpr int32_t TOP_BAR_H = 32;
-    constexpr int     MAX_USERS = 8;
+    constexpr int MAX_USERS = 8;
 
     bool hit(int32_t mx, int32_t my, int32_t x, int32_t y, int32_t w, int32_t h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
     }
 
-    void draw_cursor(cpos::gui::Surface& cv, int32_t mx, int32_t my) {
-        static constexpr const char* SHAPE[12] = {
-            "X           ", "XX          ", "X.X         ", "X..X        ",
-            "X...X       ", "X....X      ", "X.....X     ", "X......X    ",
-            "X....XXX    ", "X..X..X     ", "X.X X..X    ", "XX   XX     "
-        };
-        for (int r = 0; r < 12; r++) {
-            for (int c = 0; c < 12; c++) {
-                char p = SHAPE[r][c];
-                if (p == ' ') continue;
-                int32_t px = mx + c, py = my + r;
-                if (px >= 0 && py >= 0 && px < cv.w && py < cv.h) {
-                    cv.pixels[(uint64_t)py * cv.stride + px] = (p == 'X') ? 0x000000 : 0xFFFFFF;
+    void draw_wallpaper(cpos::gui::Surface& cv, const cpos::ui::Palette& pal) {
+        int32_t full_y0 = TOP_BAR_H;
+        int32_t full_y1 = cv.h;
+        int32_t span = (full_y1 - full_y0 > 1) ? (full_y1 - full_y0) : 1;
+
+        for (int32_t y = full_y0; y < full_y1; y++) {
+            uint8_t t = (uint8_t)(((y - full_y0) * 255) / span);
+            uint32_t col = cpos::ui::blend_rgb(pal.wall_bot, pal.wall_top, t);
+            uint32_t* row = cv.pixels + (uint64_t)y * cv.stride;
+            for (int32_t x = 0; x < cv.w; x++) {
+                row[x] = col;
+            }
+        }
+    }
+
+    void draw_textbox(cpos::gui::Surface& cv, cpos::TrueTypeFont* font,
+                      const cpos::ui::Palette& pal, int32_t x, int32_t y,
+                      int32_t w, int32_t h, const char* text,
+                      const char* placeholder, bool focused, bool masked) {
+        cv.fill_rect(x, y, w, h, pal.win_bg);
+        cv.draw_rect(x, y, w, h, focused ? pal.accent_primary : pal.border);
+
+        char disp[32] = {};
+        int len = cpos::gui::str_len(text);
+        int32_t th = (font && font->valid()) ? font->line_height(14.0f) : 14;
+        int32_t ty = y + (h - th) / 2;
+
+        if (len > 0) {
+            if (masked) {
+                int m = (len < 28) ? len : 28;
+                for (int i = 0; i < m; i++) disp[i] = '*';
+                disp[m] = '\0';
+            } else {
+                cpos::gui::str_copy(disp, text, sizeof(disp));
+            }
+            if (focused) {
+                int dl = cpos::gui::str_len(disp);
+                if (dl + 1 < (int)sizeof(disp)) {
+                    disp[dl] = '_';
+                    disp[dl + 1] = '\0';
                 }
             }
+            cpos::ui::draw_label(cv, font, x + 10, ty, disp, pal.text_primary, 14.0f, 2);
+        } else if (focused) {
+            cpos::ui::draw_label(cv, font, x + 10, ty, "_", pal.text_primary, 14.0f, 2);
+        } else if (placeholder && placeholder[0]) {
+            cpos::ui::draw_label(cv, font, x + 10, ty, placeholder, pal.text_secondary, 14.0f, 1);
         }
     }
 
@@ -97,7 +114,6 @@ namespace {
     }
 
     bool create_user_profile(const char* user, const char* password) {
-        // Ensure 1:/users exists
         cpos::sys::mkdir("1:/users");
 
         char dir[128];
@@ -139,13 +155,23 @@ int main() {
     uint32_t* lfb = cpos::sys::fb_map();
     if (!lfb) return 1;
 
-    uint64_t fb_bytes = (uint64_t)info.pitch * info.height;
+    int32_t stride = (info.pitch >= info.width * 4) ? (int32_t)(info.pitch / 4) : (int32_t)info.width;
+    uint64_t fb_bytes = (uint64_t)stride * info.height * 4ULL;
     auto* back = static_cast<uint32_t*>(cpos::sys::mmap(fb_bytes));
     if (!back) return 1;
 
-    cpos::gui::Surface cv{ back, (int32_t)info.width, (int32_t)info.height, (int32_t)(info.pitch / 4) };
+    cpos::gui::Surface cv{ back, (int32_t)info.width, (int32_t)info.height, stride };
+    cv.set_clip(0, 0, cv.w, cv.h);
 
-    // Scan 1:/users for existing profiles
+    cpos::TrueTypeFont ui_font;
+    ui_font.load_from_file("1:/cpos/system/fonts/ui.ttf");
+    cpos::TrueTypeFont* font = ui_font.valid() ? &ui_font : nullptr;
+
+    cpos::ui::ThemeMode mode = cpos::ui::ThemeMode::Dark;
+    cpos::ui::AccentColor accent = cpos::ui::AccentColor::Blue;
+    cpos::ui::load_appearance(&mode, &accent);
+    cpos::ui::Palette pal = cpos::ui::make_palette(mode, accent);
+
     char users[MAX_USERS][32] = {};
     int user_count = 0;
 
@@ -167,13 +193,13 @@ int main() {
     scan_users();
 
     bool setup_mode = (user_count == 0);
-    int  selected_user = 0;
-    int  focus_field   = 0; // 0 = username (setup), 1 = password
+    int selected_user = 0;
+    int focus_field = 0;
 
     char username[25] = {};
-    int  user_len = 0;
+    int user_len = 0;
     char password[25] = {};
-    int  pass_len = 0;
+    int pass_len = 0;
     char error_msg[64] = {};
 
     char expected_hash[16] = {};
@@ -219,6 +245,9 @@ int main() {
         }
     };
 
+    cpos::ui::CursorImage cursor{};
+    cpos::ui::load_cursor_bmp("1:/cpos/system/cursors/arrow.bmp", &cursor);
+
     for (;;) {
         cpos::sys::InputEvent ev{};
         while (cpos::sys::input_poll(&ev) > 0) {
@@ -229,7 +258,7 @@ int main() {
                 if (!pressed) continue;
 
                 dirty = true;
-                if (code == 0x0F && setup_mode) { // Tab switches fields
+                if (code == 0x0F && setup_mode) {
                     focus_field = 1 - focus_field;
                     continue;
                 }
@@ -247,11 +276,11 @@ int main() {
                     if (setup_mode && focus_field == 0) {
                         if (user_len < 24 && is_valid_user_char(ch)) {
                             username[user_len++] = ch;
-                            username[user_len]   = '\0';
+                            username[user_len] = '\0';
                         }
                     } else if (pass_len < 24) {
                         password[pass_len++] = ch;
-                        password[pass_len]   = '\0';
+                        password[pass_len] = '\0';
                     }
                 }
             } else if (ev.type == cpos::sys::INPUT_MOUSE) {
@@ -268,7 +297,6 @@ int main() {
                 dirty = true;
 
                 if (clicked) {
-                    // Bottom-left power buttons
                     if (hit(mx, my, 16, cv.h - 46, 130, 32)) cpos::sys::power(cpos::sys::POWER_SHUTDOWN);
                     if (hit(mx, my, 158, cv.h - 46, 110, 32)) cpos::sys::power(cpos::sys::POWER_RESTART);
 
@@ -280,17 +308,18 @@ int main() {
                         } else if (user_count > 0 && hit(mx, my, card_x + 256, card_y + 270, 120, 40)) {
                             setup_mode = false;
                             error_msg[0] = '\0';
-                            pass_len = 0; password[0] = '\0';
+                            pass_len = 0;
+                            password[0] = '\0';
                             read_user_pass_hash(users[selected_user], expected_hash, sizeof(expected_hash));
                         }
                     } else {
-                        // Clickable user tiles
                         for (int i = 0; i < user_count; i++) {
                             int32_t ux = card_x + 30 + (i % 3) * 150;
                             int32_t uy = card_y + 64 + (i / 3) * 44;
                             if (hit(mx, my, ux, uy, 140, 36)) {
                                 selected_user = i;
-                                pass_len = 0; password[0] = '\0';
+                                pass_len = 0;
+                                password[0] = '\0';
                                 error_msg[0] = '\0';
                                 read_user_pass_hash(users[selected_user], expected_hash, sizeof(expected_hash));
                             }
@@ -300,8 +329,10 @@ int main() {
                         } else if (hit(mx, my, card_x + 206, card_y + 270, 180, 40)) {
                             setup_mode = true;
                             focus_field = 0;
-                            user_len = 0; username[0] = '\0';
-                            pass_len = 0; password[0] = '\0';
+                            user_len = 0;
+                            username[0] = '\0';
+                            pass_len = 0;
+                            password[0] = '\0';
                             error_msg[0] = '\0';
                         }
                     }
@@ -315,87 +346,88 @@ int main() {
         }
         dirty = false;
 
-        // Background & Top Bar
-        cv.fill_rect(0, 0, cv.w, cv.h, COL_BG);
-        cv.fill_rect(0, 0, cv.w, TOP_BAR_H, COL_BAR);
-        cv.draw_text(12, 9, "ComputiOS", COL_TEXT, 2);
+        draw_wallpaper(cv, pal);
 
-        // Centered Card
-        cv.fill_rect(card_x, card_y, card_w, card_h, COL_CARD);
-        cv.draw_rect(card_x, card_y, card_w, card_h, COL_BORDER);
-        cv.fill_rect(card_x, card_y, card_w, 42, COL_TITLE);
+        cv.fill_rect(0, 0, cv.w, TOP_BAR_H, pal.bar_bg);
+        cv.fill_rect(0, TOP_BAR_H - 1, cv.w, 1, pal.bar_border);
+        cpos::ui::draw_label(cv, font, 14, 8, "ComputiOS", pal.text_primary, 15.0f, 2);
+
+        cpos::ui::fill_alpha(cv, card_x + 6, card_y + 7, card_w, card_h, 0x000000, 110);
+        cv.fill_rect(card_x, card_y, card_w, card_h, pal.card_bg);
+        cv.fill_rect(card_x, card_y, card_w, 42, pal.accent_primary);
+        cv.draw_rect(card_x, card_y, card_w, card_h, pal.border);
 
         if (setup_mode) {
-            cv.draw_text(card_x + 16, card_y + 14,
-                         user_count == 0 ? "First-Boot Setup" : "Create New Profile",
-                         COL_WHITE, 2);
+            cpos::ui::draw_label(cv, font, card_x + 18, card_y + 12,
+                                 user_count == 0 ? "First-Boot Setup" : "Create New Profile",
+                                 pal.accent_text, 16.0f, 2);
 
-            cv.draw_text(card_x + 30, card_y + 62, "Create a user profile to get started.", COL_TEXT, 1);
+            cpos::ui::draw_label(cv, font, card_x + 30, card_y + 56,
+                                 "Create a user profile to get started.",
+                                 pal.text_secondary, 13.0f, 1);
 
-            cv.draw_text(card_x + 30, card_y + 84, "Username:", COL_TEXT, 2);
-            cv.fill_rect(card_x + 30, card_y + 106, card_w - 60, 34, COL_INPUT);
-            cv.draw_rect(card_x + 30, card_y + 106, card_w - 60, 34, focus_field == 0 ? COL_FOCUS : COL_BORDER);
-            cv.draw_text(card_x + 40, card_y + 116, username, COL_TEXT, 2);
+            cpos::ui::draw_label(cv, font, card_x + 30, card_y + 84,
+                                 "Username:", pal.text_primary, 14.0f, 2);
+            draw_textbox(cv, font, pal, card_x + 30, card_y + 106, card_w - 60, 34,
+                         username, "Enter username...", focus_field == 0, false);
 
-            cv.draw_text(card_x + 30, card_y + 164, "Password (optional):", COL_TEXT, 2);
-            cv.fill_rect(card_x + 30, card_y + 186, card_w - 60, 34, COL_INPUT);
-            cv.draw_rect(card_x + 30, card_y + 186, card_w - 60, 34, focus_field == 1 ? COL_FOCUS : COL_BORDER);
+            cpos::ui::draw_label(cv, font, card_x + 30, card_y + 162,
+                                 "Password (optional):", pal.text_primary, 14.0f, 2);
+            draw_textbox(cv, font, pal, card_x + 30, card_y + 186, card_w - 60, 34,
+                         password, "Leave blank for no password", focus_field == 1, true);
 
-            char masked[26] = {};
-            for (int i = 0; i < pass_len; i++) masked[i] = '*';
-            cv.draw_text(card_x + 40, card_y + 196, masked, COL_TEXT, 2);
-
-            cv.fill_rect(card_x + 30, card_y + 270, 210, 40, COL_BTN);
-            cv.draw_text(card_x + 48, card_y + 283, "Create Profile", COL_WHITE, 2);
+            cpos::ui::draw_button(cv, font, pal, card_x + 30, card_y + 270, 210, 40,
+                                  "Create Profile",
+                                  hit(mx, my, card_x + 30, card_y + 270, 210, 40), true);
 
             if (user_count > 0) {
-                cv.fill_rect(card_x + 256, card_y + 270, 120, 40, COL_BTN_SEC);
-                cv.draw_text(card_x + 292, card_y + 283, "Back", COL_TEXT, 2);
+                cpos::ui::draw_button(cv, font, pal, card_x + 256, card_y + 270, 120, 40,
+                                      "Back",
+                                      hit(mx, my, card_x + 256, card_y + 270, 120, 40), false);
             }
         } else {
-            cv.draw_text(card_x + 16, card_y + 14, "ComputiOS Login", COL_WHITE, 2);
+            cpos::ui::draw_label(cv, font, card_x + 18, card_y + 12,
+                                 "ComputiOS Login", pal.accent_text, 16.0f, 2);
 
             for (int i = 0; i < user_count; i++) {
                 int32_t ux = card_x + 30 + (i % 3) * 150;
                 int32_t uy = card_y + 64 + (i / 3) * 44;
                 bool sel = (i == selected_user);
-                cv.fill_rect(ux, uy, 140, 36, sel ? COL_BTN : COL_INPUT);
-                cv.draw_rect(ux, uy, 140, 36, COL_BORDER);
-                cv.draw_text(ux + 12, uy + 11, users[i], sel ? COL_WHITE : COL_TEXT, 2);
+                bool hov = hit(mx, my, ux, uy, 140, 36);
+                cpos::ui::draw_button(cv, font, pal, ux, uy, 140, 36, users[i], hov, sel);
             }
 
             if (expected_hash[0] != '\0') {
-                cv.draw_text(card_x + 30, card_y + 168, "Password:", COL_TEXT, 2);
-                cv.fill_rect(card_x + 30, card_y + 190, card_w - 60, 34, COL_INPUT);
-                cv.draw_rect(card_x + 30, card_y + 190, card_w - 60, 34, COL_FOCUS);
-                char masked[26] = {};
-                for (int i = 0; i < pass_len; i++) masked[i] = '*';
-                cv.draw_text(card_x + 40, card_y + 200, masked, COL_TEXT, 2);
+                cpos::ui::draw_label(cv, font, card_x + 30, card_y + 166,
+                                     "Password:", pal.text_primary, 14.0f, 2);
+                draw_textbox(cv, font, pal, card_x + 30, card_y + 190, card_w - 60, 34,
+                             password, "Enter password...", true, true);
             } else {
-                cv.draw_text(card_x + 30, card_y + 194, "No password set - click Log In or press Enter.", COL_TEXT, 1);
+                cpos::ui::draw_label(cv, font, card_x + 30, card_y + 194,
+                                     "No password set - click Log In or press Enter.",
+                                     pal.text_secondary, 13.0f, 1);
             }
 
-            cv.fill_rect(card_x + 30, card_y + 270, 160, 40, COL_BTN);
-            cv.draw_text(card_x + 74, card_y + 283, "Log In", COL_WHITE, 2);
+            cpos::ui::draw_button(cv, font, pal, card_x + 30, card_y + 270, 160, 40,
+                                  "Log In",
+                                  hit(mx, my, card_x + 30, card_y + 270, 160, 40), true);
 
-            cv.fill_rect(card_x + 206, card_y + 270, 180, 40, COL_BTN_SEC);
-            cv.draw_text(card_x + 232, card_y + 283, "+ New User", COL_TEXT, 2);
+            cpos::ui::draw_button(cv, font, pal, card_x + 206, card_y + 270, 180, 40,
+                                  "+ New User",
+                                  hit(mx, my, card_x + 206, card_y + 270, 180, 40), false);
         }
 
         if (error_msg[0]) {
-            cv.draw_text(card_x + 30, card_y + 238, error_msg, COL_ERR, 1);
+            cpos::ui::draw_label(cv, font, card_x + 30, card_y + 236,
+                                 error_msg, pal.danger, 13.0f, 1);
         }
 
-        // Bottom-left Power controls
-        cv.fill_rect(16, cv.h - 46, 130, 32, COL_BAR);
-        cv.draw_rect(16, cv.h - 46, 130, 32, COL_BORDER);
-        cv.draw_text(27, cv.h - 37, "Shut Down", COL_TEXT, 2);
+        cpos::ui::draw_button(cv, font, pal, 16, cv.h - 46, 130, 32,
+                              "Shut Down", hit(mx, my, 16, cv.h - 46, 130, 32), false);
+        cpos::ui::draw_button(cv, font, pal, 158, cv.h - 46, 110, 32,
+                              "Restart", hit(mx, my, 158, cv.h - 46, 110, 32), false);
 
-        cv.fill_rect(158, cv.h - 46, 110, 32, COL_BAR);
-        cv.draw_rect(158, cv.h - 46, 110, 32, COL_BORDER);
-        cv.draw_text(171, cv.h - 37, "Restart", COL_TEXT, 2);
-
-        draw_cursor(cv, mx, my);
+        cpos::ui::draw_cursor_image(cv, cursor, mx, my);
         present_all(lfb, back, cv.stride, cv.h);
     }
 }

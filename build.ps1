@@ -457,6 +457,7 @@ try {
     Write-CpfsVolume -Stream $fs -StartLba 2048 -TotalBlocks 130816 -Directories @(
         "cpos/system/drivers",
         "cpos/system/fonts",
+        "cpos/system/cursors",
         "users",
         "apps"
     ) -Files @{
@@ -464,6 +465,7 @@ try {
         "cpos/system/login.elf" = "$USER_BUILD\login.elf"
         "cpos/system/desktop.elf" = "$USER_BUILD\desktop.elf"
         "cpos/system/fonts/ui.ttf" = "$SRC_DIR\assets\fonts\Inter-Regular.ttf"
+        "cpos/system/cursors/arrow.bmp" = "$SRC_DIR\assets\cursors\arrow.bmp"
         "apps/ComputiOS/Terminal/terminal.elf" = "$USER_BUILD\terminal.elf"
         "apps/ComputiOS/FileManager/fm.elf" = "$USER_BUILD\file_manager.elf"
         "apps/ComputiOS/About/about.elf" = "$USER_BUILD\about.elf"

@@ -12,6 +12,331 @@ namespace cpos::ui {
             }
             return false;
         }
+
+        uint16_t rd_u16(const uint8_t* p) {
+            return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+        }
+
+        uint32_t rd_u32(const uint8_t* p) {
+            return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+        }
+
+        int32_t rd_i32(const uint8_t* p) {
+            return (int32_t)rd_u32(p);
+        }
+
+        int days_in_month(uint32_t year, uint32_t month) {
+            static constexpr int DAYS[12] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
+            if (month < 1 || month > 12) return 30;
+            if (month == 2) {
+                bool leap = ((year % 4 == 0) && (year % 100 != 0)) || (year % 400 == 0);
+                return leap ? 29 : 28;
+            }
+            return DAYS[month - 1];
+        }
+
+        int32_t parse_int_after(const char* buf, const char* key, int32_t fallback) {
+            int klen = 0;
+            while (key[klen]) klen++;
+            for (int i = 0; buf[i]; i++) {
+                bool match = true;
+                for (int j = 0; j < klen; j++) {
+                    if (buf[i + j] != key[j]) { match = false; break; }
+                }
+                if (match) {
+                    const char* p = buf + i + klen;
+                    bool neg = false;
+                    if (*p == '-') { neg = true; p++; }
+                    else if (*p == '+') { p++; }
+                    if (*p < '0' || *p > '9') return fallback;
+                    int32_t val = 0;
+                    while (*p >= '0' && *p <= '9') {
+                        val = val * 10 + (*p - '0');
+                        p++;
+                    }
+                    return neg ? -val : val;
+                }
+            }
+            return fallback;
+        }
+
+        void append_u32_pad(char* out, int& p, uint32_t v, bool pad2) {
+            char tmp[12];
+            int len = 0;
+            if (v == 0) tmp[len++] = '0';
+            else { while (v > 0) { tmp[len++] = (char)('0' + (v % 10)); v /= 10; } }
+            if (pad2 && len < 2) out[p++] = '0';
+            for (int i = len - 1; i >= 0; i--) out[p++] = tmp[i];
+        }
+    }
+
+    bool load_time_config(int32_t* out_tz_minutes, bool* out_use_24h) {
+        int32_t tz_min = -300; // Default EST (UTC-5)
+        bool use_24h   = false;
+
+        int64_t fd = sys::open("1:/cpos/system/time.cfg", sys::O_READ);
+        if (fd >= 0) {
+            char buf[128] = {};
+            int64_t n = sys::read((uint64_t)fd, buf, sizeof(buf) - 1);
+            sys::close((uint64_t)fd);
+            if (n > 0) {
+                buf[n] = '\0';
+                tz_min  = parse_int_after(buf, "tz_min=", -300);
+                use_24h = (parse_int_after(buf, "use_24h=", 0) != 0);
+            }
+        }
+        if (out_tz_minutes) *out_tz_minutes = tz_min;
+        if (out_use_24h)    *out_use_24h    = use_24h;
+        return fd >= 0;
+    }
+
+    bool save_time_config(int32_t tz_minutes, bool use_24h) {
+        char buf[64] = {};
+        int p = 0;
+        const char* k1 = "tz_min=";
+        for (int i = 0; k1[i]; i++) buf[p++] = k1[i];
+        if (tz_minutes < 0) {
+            buf[p++] = '-';
+            append_u32_pad(buf, p, (uint32_t)(-tz_minutes), false);
+        } else {
+            append_u32_pad(buf, p, (uint32_t)tz_minutes, false);
+        }
+        buf[p++] = '\n';
+
+        const char* k2 = use_24h ? "use_24h=1\n" : "use_24h=0\n";
+        for (int i = 0; k2[i]; i++) buf[p++] = k2[i];
+        buf[p] = '\0';
+
+        int64_t fd = sys::open("1:/cpos/system/time.cfg",
+                            sys::O_WRITE | sys::O_CREATE | sys::O_TRUNC);
+        if (fd < 0) return false;
+        int64_t w = sys::write((uint64_t)fd, buf, (uint64_t)p);
+        sys::close((uint64_t)fd);
+        return w == p;
+    }
+
+    void apply_tz_offset(sys::RtcTime* t, int32_t tz_minutes) {
+        if (!t) return;
+        int32_t total_min = (int32_t)t->hour * 60 + (int32_t)t->minute + tz_minutes;
+        int32_t day  = (int32_t)t->day;
+        int32_t mon  = (int32_t)t->month;
+        int32_t year = (int32_t)t->year;
+
+        while (total_min < 0) {
+            total_min += 1440;
+            day--;
+            if (day < 1) {
+                mon--;
+                if (mon < 1) { mon = 12; year--; }
+                day = days_in_month((uint32_t)year, (uint32_t)mon);
+            }
+        }
+        while (total_min >= 1440) {
+            total_min -= 1440;
+            day++;
+            if (day > days_in_month((uint32_t)year, (uint32_t)mon)) {
+                day = 1;
+                mon++;
+                if (mon > 12) { mon = 1; year++; }
+            }
+        }
+
+        t->hour   = (uint8_t)(total_min / 60);
+        t->minute = (uint8_t)(total_min % 60);
+        t->day    = (uint8_t)day;
+        t->month  = (uint8_t)mon;
+        t->year   = (uint16_t)year;
+    }
+
+    void format_clock_str(const sys::RtcTime& utc_time, int32_t tz_minutes, bool use_24h, char* out) {
+        sys::RtcTime loc = utc_time;
+        apply_tz_offset(&loc, tz_minutes);
+
+        int p = 0;
+        if (use_24h) {
+            append_u32_pad(out, p, loc.hour, true);
+            out[p++] = ':';
+            append_u32_pad(out, p, loc.minute, true);
+        } else {
+            uint32_t hr = loc.hour % 12;
+            if (hr == 0) hr = 12;
+            append_u32_pad(out, p, hr, false);
+            out[p++] = ':';
+            append_u32_pad(out, p, loc.minute, true);
+            out[p++] = ' ';
+            out[p++] = (loc.hour >= 12) ? 'P' : 'A';
+            out[p++] = 'M';
+        }
+        out[p++] = ' ';
+        out[p++] = ' ';
+        append_u32_pad(out, p, loc.month, false);
+        out[p++] = '/';
+        append_u32_pad(out, p, loc.day, false);
+        out[p++] = '/';
+        append_u32_pad(out, p, loc.year, false);
+        out[p] = '\0';
+    }
+
+    bool load_cursor_bmp(const char* path, CursorImage* out) {
+        if (!path || !out) return false;
+        *out = {};
+
+        int64_t fd = sys::open(path, sys::O_READ);
+        if (fd < 0) return false;
+
+        constexpr uint64_t MAX_BMP_BYTES = 65536;
+        auto* raw = static_cast<uint8_t*>(sys::mmap(MAX_BMP_BYTES));
+        if (!raw) {
+            sys::close((uint64_t)fd);
+            return false;
+        }
+
+        int64_t n = sys::read((uint64_t)fd, raw, MAX_BMP_BYTES);
+        sys::close((uint64_t)fd);
+
+        if (n < 54 || raw[0] != 'B' || raw[1] != 'M') {
+            sys::munmap(raw, MAX_BMP_BYTES);
+            return false;
+        }
+
+        uint32_t data_off = rd_u32(raw + 10);
+        uint32_t dib_size = rd_u32(raw + 14);
+        int32_t w = rd_i32(raw + 18);
+        int32_t raw_h = rd_i32(raw + 22);
+        uint16_t bpp = rd_u16(raw + 28);
+        uint32_t comp = rd_u32(raw + 30);
+
+        bool top_down = (raw_h < 0);
+        int32_t h = top_down ? -raw_h : raw_h;
+
+        if (w <= 0 || h <= 0 || w > 128 || h > 128 || (bpp != 24 && bpp != 32) ||
+            (comp != 0 && comp != 3 && comp != 6)) {
+            sys::munmap(raw, MAX_BMP_BYTES);
+            return false;
+        }
+
+        int32_t bytes_per_px = (int32_t)(bpp / 8);
+        uint32_t row_stride = ((uint32_t)(w * bytes_per_px) + 3u) & ~3u;
+        uint64_t needed_bytes = (uint64_t)data_off + (uint64_t)row_stride * (uint64_t)h;
+
+        if ((uint64_t)n < needed_bytes) {
+            sys::munmap(raw, MAX_BMP_BYTES);
+            return false;
+        }
+
+        uint64_t px_bytes = (uint64_t)w * (uint64_t)h * 4ULL;
+        auto* pixels = static_cast<uint32_t*>(sys::mmap(px_bytes));
+        if (!pixels) {
+            sys::munmap(raw, MAX_BMP_BYTES);
+            return false;
+        }
+
+        uint32_t r_mask = 0x00FF0000u;
+        uint32_t g_mask = 0x0000FF00u;
+        uint32_t b_mask = 0x000000FFu;
+        uint32_t a_mask = 0xFF000000u;
+        if (bpp == 32 && (comp == 3 || comp == 6) && n >= 70) {
+            r_mask = rd_u32(raw + 54);
+            g_mask = rd_u32(raw + 58);
+            b_mask = rd_u32(raw + 62);
+            if (dib_size >= 56 || comp == 6) {
+                uint32_t am = rd_u32(raw + 66);
+                if (am != 0) a_mask = am;
+            }
+        }
+
+        auto mask_shift = [](uint32_t m) -> int {
+            if (!m) return 0;
+            int s = 0;
+            while ((m & 1u) == 0) { m >>= 1; s++; }
+            return s;
+        };
+        int r_sh = mask_shift(r_mask);
+        int g_sh = mask_shift(g_mask);
+        int b_sh = mask_shift(b_mask);
+        int a_sh = mask_shift(a_mask);
+
+        const uint8_t* src_base = raw + data_off;
+        bool has_any_alpha = false;
+        if (bpp == 32 && a_mask != 0) {
+            for (int32_t y = 0; y < h && !has_any_alpha; y++) {
+                const uint8_t* srow = src_base + (uint64_t)y * row_stride;
+                for (int32_t x = 0; x < w; x++) {
+                    uint32_t px = rd_u32(srow + x * 4);
+                    if ((px & a_mask) != 0) {
+                        has_any_alpha = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (int32_t y = 0; y < h; y++) {
+            int32_t src_y = top_down ? y : (h - 1 - y);
+            const uint8_t* srow = src_base + (uint64_t)src_y * row_stride;
+            uint32_t* drow = pixels + (uint64_t)y * (uint64_t)w;
+
+            for (int32_t x = 0; x < w; x++) {
+                uint8_t r, g, b, a = 255;
+                if (bpp == 32) {
+                    uint32_t px = rd_u32(srow + x * 4);
+                    r = (uint8_t)((px & r_mask) >> r_sh);
+                    g = (uint8_t)((px & g_mask) >> g_sh);
+                    b = (uint8_t)((px & b_mask) >> b_sh);
+                    if (has_any_alpha) a = (uint8_t)((px & a_mask) >> a_sh);
+                    else if (r == 255 && g == 0 && b == 255) a = 0;
+                } else {
+                    b = srow[x * 3 + 0];
+                    g = srow[x * 3 + 1];
+                    r = srow[x * 3 + 2];
+                    if (r == 255 && g == 0 && b == 255) a = 0;
+                }
+                drow[x] = ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+            }
+        }
+
+        sys::munmap(raw, MAX_BMP_BYTES);
+        out->pixels = pixels;
+        out->width = w;
+        out->height = h;
+        out->hot_x = 0;
+        out->hot_y = 0;
+        return true;
+    }
+
+    void draw_cursor_image(gui::Surface& cv, const CursorImage& cur, int32_t mx, int32_t my) {
+        int32_t ox = mx - cur.hot_x;
+        int32_t oy = my - cur.hot_y;
+
+        if (!cur.valid()) {
+            // 10x10 geometric fallback if cursor image file is missing
+            for (int32_t r = 0; r < 10; r++) {
+                for (int32_t c = 0; c <= r && c < 7; c++) {
+                    int32_t px = ox + c, py = oy + r;
+                    if (px >= 0 && py >= 0 && px < cv.w && py < cv.h) {
+                        bool edge = (c == 0 || c == r || r == 9);
+                        cv.pixels[(uint64_t)py * cv.stride + px] = edge ? 0x000000 : 0xFFFFFF;
+                    }
+                }
+            }
+            return;
+        }
+
+        for (int32_t y = 0; y < cur.height; y++) {
+            int32_t py = oy + y;
+            if (py < 0 || py >= cv.h) continue;
+            uint32_t* drow = cv.pixels + (uint64_t)py * cv.stride;
+            const uint32_t* srow = cur.pixels + (uint64_t)y * (uint64_t)cur.width;
+
+            for (int32_t x = 0; x < cur.width; x++) {
+                int32_t px = ox + x;
+                if (px < 0 || px >= cv.w) continue;
+                uint32_t argb = srow[x];
+                uint8_t a = (uint8_t)(argb >> 24);
+                if (a == 0) continue;
+                drow[px] = blend_rgb(argb & 0x00FFFFFFu, drow[px], a);
+            }
+        }
     }
 
     uint32_t blend_rgb(uint32_t fg, uint32_t bg, uint8_t alpha) {

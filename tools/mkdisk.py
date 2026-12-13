@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 BLOCK_SIZE = 4096
-DISK_SIZE_BYTES = 512 * 1024 * 1024
+DISK_SIZE_BYTES = 32 * 1024 * 1024
 
 
 def write_bytes_at_sector(f, input_path: Path, sector_offset: int) -> None:
@@ -187,6 +187,9 @@ def main() -> int:
     assets_dir = src_dir / "assets"
     img_path = build_dir / "disk.img"
 
+    start_lba = 2048
+    total_blocks = (DISK_SIZE_BYTES - (start_lba * 512)) // BLOCK_SIZE # 7936 blocks (31 MiB)
+
     with open(img_path, "wb+") as f:
         f.truncate(DISK_SIZE_BYTES)
         write_bytes_at_sector(f, build_dir / "stage1.bin", 0)
@@ -194,8 +197,8 @@ def main() -> int:
 
         write_cpfs_volume(
             f,
-            start_lba=2048,
-            total_blocks=130816,
+            start_lba=start_lba,
+            total_blocks=total_blocks,
             directories=[
                 "cpos/system/drivers",
                 "cpos/system/fonts",

@@ -454,7 +454,7 @@ try {
     $fs.SetLength($diskSizeBytes)
     Write-BytesAtSector $fs "$BUILD_DIR\stage1.bin" 0
     Write-BytesAtSector $fs "$BUILD_DIR\stage2.bin" 1
-    Write-CpfsVolume -Stream $fs -StartLba 2048 -TotalBlocks 130816 -Directories @(
+    Write-CpfsVolume -Stream $fs -StartLba 2048 -TotalBlocks 7936 -Directories @(
         "cpos/system/drivers",
         "cpos/system/fonts",
         "cpos/system/cursors",

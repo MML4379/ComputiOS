@@ -2,10 +2,10 @@
 #include <stdint.h>
 
 namespace {
-    constexpr const char* OS_NAME     = "ComputiOS";
-    constexpr const char* OS_VERSION  = "Version 0.1.0 (x86_64)";
+    constexpr const char* OS_NAME = "ComputiOS";
+    constexpr const char* OS_VERSION = "Version 0.2.0 (x86_64)";
     constexpr const char* LICENSE_STR = "MIT License";
-    constexpr const char* GITHUB_URL  = "https://github.com/MML4379/ComputiOS";
+    constexpr const char* GITHUB_URL = "https://github.com/MML4379/ComputiOS";
 
     constexpr int32_t WIN_W = 500;
     constexpr int32_t WIN_H = 340;

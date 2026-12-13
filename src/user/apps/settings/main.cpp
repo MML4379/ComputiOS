@@ -2,19 +2,19 @@
 #include <stdint.h>
 
 namespace {
-    constexpr int32_t WIN_W     = 660;
-    constexpr int32_t WIN_H     = 430;
+    constexpr int32_t WIN_W = 660;
+    constexpr int32_t WIN_H = 430;
     constexpr int32_t SIDEBAR_W = 176;
 
     enum class Tab : int {
         Personalization = 0,
-        Accounts        = 1,
-        StorageSystem   = 2,
-        PowerAudio      = 3
+        Accounts = 1,
+        StorageSystem = 2,
+        PowerAudio = 3
     };
 
     enum class InputFocus : int {
-        None        = 0,
+        None = 0,
         NewPassword = 1,
         NewUsername = 2
     };
@@ -28,13 +28,13 @@ namespace {
     cpos::ui::Palette g_pal{};
 
     char g_active_user[32] = {};
-    char g_home_dir[128]   = {};
-    char g_pass_buf[32]    = {};
+    char g_home_dir[128] = {};
+    char g_pass_buf[32] = {};
     char g_newuser_buf[24] = {};
-    char g_status[96]      = "Ready.";
+    char g_status[96] = "Ready.";
 
-    bool g_audio_enabled   = true;
-    char g_cpu_brand[49]   = {};
+    bool g_audio_enabled = true;
+    char g_cpu_brand[49] = {};
 
     bool hit(int32_t mx, int32_t my, int32_t x, int32_t y, int32_t w, int32_t h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
@@ -122,25 +122,49 @@ namespace {
         }
     }
 
-    void save_password() {
-        int len = cpos::gui::str_len(g_pass_buf);
-        if (len == 0) {
-            cpos::gui::str_copy(g_status, "Enter a password before saving.", sizeof(g_status));
+    void hash_password(const char* pw, char* out_hex) {
+        if (!pw || !pw[0]) {
+            out_hex[0] = '\0';
             return;
         }
+        uint32_t h = 2166136261u;
+        for (int i = 0; pw[i]; i++) {
+            h ^= (uint8_t)pw[i];
+            h *= 16777619u;
+        }
+        static constexpr char HEX[] = "0123456789ABCDEF";
+        for (int i = 7; i >= 0; i--) {
+            out_hex[i] = HEX[h & 0xF];
+            h >>= 4;
+        }
+        out_hex[8] = '\0';
+    }
+
+    void save_password() {
+        int len = cpos::gui::str_len(g_pass_buf);
+        char hash[16] = {};
+        if (len > 0) {
+            hash_password(g_pass_buf, hash);
+        }
+
         char pass_path[160] = {};
         int p = 0;
         append_str(pass_path, p, sizeof(pass_path), g_home_dir);
         append_str(pass_path, p, sizeof(pass_path), "/.pass");
 
         int64_t fd = cpos::sys::open(pass_path,
-                                     cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
+            cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
         if (fd >= 0) {
-            cpos::sys::write((int)fd, g_pass_buf, (uint64_t)len);
+            int hlen = cpos::gui::str_len(hash);
+            if (hlen > 0) {
+                cpos::sys::write((int)fd, hash, (uint64_t)hlen);
+            }
             cpos::sys::close((int)fd);
             g_pass_buf[0] = '\0';
             g_focus = InputFocus::None;
-            cpos::gui::str_copy(g_status, "Updated password for active user.", sizeof(g_status));
+            cpos::gui::str_copy(g_status,
+                len > 0 ? "Updated password for active user." : "Cleared password for active user.",
+                sizeof(g_status));
         } else {
             cpos::gui::str_copy(g_status, "Could not write .pass file.", sizeof(g_status));
         }
@@ -154,12 +178,15 @@ namespace {
         }
         for (int i = 0; i < len; i++) {
             char c = g_newuser_buf[i];
-            bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '_' || c == '-';
             if (!ok) {
-                cpos::gui::str_copy(g_status, "Use lowercase letters, digits, or underscore.", sizeof(g_status));
+                cpos::gui::str_copy(g_status, "Use letters, digits, underscore, or hyphen.", sizeof(g_status));
                 return;
             }
         }
+
+        cpos::sys::mkdir("1:/users");
 
         char base[128] = {};
         int p = 0;
@@ -171,8 +198,10 @@ namespace {
             return;
         }
 
-        const char* subdirs[4] = { "/desktop", "/documents", "/downloads", "/music" };
-        for (int i = 0; i < 4; i++) {
+        const char* subdirs[6] = {
+            "/desktop", "/documents", "/downloads", "/images", "/videos", "/music"
+        };
+        for (int i = 0; i < 6; i++) {
             char sub[160] = {};
             int sp = 0;
             append_str(sub, sp, sizeof(sub), base);
@@ -185,10 +214,11 @@ namespace {
         append_str(pass_file, pp, sizeof(pass_file), base);
         append_str(pass_file, pp, sizeof(pass_file), "/.pass");
         int64_t fd = cpos::sys::open(pass_file,
-                                     cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
+            cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
         if (fd >= 0) {
-            const char* def_pw = "cpos";
-            cpos::sys::write((int)fd, def_pw, 4);
+            char def_hash[16] = {};
+            hash_password("cpos", def_hash);
+            cpos::sys::write((int)fd, def_hash, 8);
             cpos::sys::close((int)fd);
         }
 

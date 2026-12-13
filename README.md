@@ -25,6 +25,9 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 - AC97 Driver
 - Very clean UI library
 - A start to libc
+- Settings App
+- TrueType fonts
+- Themes
 
 ## What I'm planning to add in the future (in no particular order)
 - Thread support in the scheduler.

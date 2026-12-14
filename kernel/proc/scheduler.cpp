@@ -54,6 +54,7 @@ namespace scheduler {
 
         for (int i = 0; i < MAX_PROCS; i++) {
             g_procs[i] = {};
+            g_procs[i].handles.init();
             g_procs[i].state = State::UNUSED;
         }
 
@@ -69,9 +70,11 @@ namespace scheduler {
     int create_user_process(const void* code, size_t code_size) {
         if (!code || code_size == 0 || code_size > 4096) return -1;
 
+        reap();
+
         int slot = -1;
         for (int i = 1; i < MAX_PROCS; i++) {
-            if (g_procs[i].state == State::UNUSED || g_procs[i].state == State::DEAD) {
+            if (g_procs[i].state == State::UNUSED) {
                 slot = i;
                 break;
             }
@@ -109,6 +112,7 @@ namespace scheduler {
 
         Process& p = g_procs[slot];
         p = {};
+        p.handles.init();
         init_fx_area(p.fx_area);
         p.pid = (uint32)slot;
         p.state = State::READY;
@@ -151,6 +155,7 @@ namespace scheduler {
 
         Process& p = g_procs[slot];
         p = {};
+        p.handles.init();
         init_fx_area(p.fx_area);
         p.pid = (uint32)slot;
         p.parent_pid = g_procs[g_current].pid;
@@ -209,6 +214,7 @@ namespace scheduler {
     }
 
     static void cleanup_process(Process& p) {
+        p.handles.close_all();
         ipc::on_process_exit(p.pid);
         if (p.cr3) {
             vmm::destroy_address_space(p.cr3);
@@ -259,6 +265,9 @@ namespace scheduler {
 
         Process& cur = g_procs[g_current];
         cur.exit_code = status;
+
+        // Release all open handles immediately
+        cur.handles.close_all();
 
         // Reparent any children of this process to PID 0
         for (int i = 1; i < MAX_PROCS; i++) {

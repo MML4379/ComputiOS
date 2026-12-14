@@ -37,6 +37,13 @@ namespace cpos::sys {
     constexpr uint64_t SYS_STATFS = 33;
     constexpr uint64_t SYS_SET_TIME = 34;
     constexpr uint64_t SYS_FB_SET_MODE = 35;
+    constexpr uint64_t SYS_OB_OPEN = 36;
+    constexpr uint64_t SYS_OB_CLOSE = 37;
+    constexpr uint64_t SYS_OB_READ = 38;
+    constexpr uint64_t SYS_OB_WRITE = 39;
+    constexpr uint64_t SYS_OB_IOCTL = 40;
+    constexpr uint64_t SYS_OB_LIST = 41;
+    constexpr uint64_t SYS_OB_STAT = 42;
 
     constexpr uint32_t INPUT_NONE = 0;
     constexpr uint32_t INPUT_KEY = 1;
@@ -58,6 +65,21 @@ namespace cpos::sys {
 
     constexpr uint32_t PROT_READ  = 1u << 0;
     constexpr uint32_t PROT_WRITE = 1u << 1;
+
+    constexpr uint32_t OB_RIGHT_READ = 1u << 0;
+    constexpr uint32_t OB_RIGHT_WRITE = 1u << 1;
+    constexpr uint32_t OB_RIGHT_EXEC = 1u << 2;
+    constexpr uint32_t OB_RIGHT_IOCTL = 1u << 3;
+    constexpr uint32_t OB_RIGHT_DUP = 1u << 4;
+    constexpr uint32_t OB_RIGHT_ALL = 0xFFFFFFFFu;
+
+    constexpr uint16_t OB_TAG_UNKNOWN = 0;
+    constexpr uint16_t OB_TAG_DIRECTORY = 1;
+    constexpr uint16_t OB_TAG_DEVICE = 2;
+    constexpr uint16_t OB_TAG_SECTION = 3;
+    constexpr uint16_t OB_TAG_PORT = 4;
+    constexpr uint16_t OB_TAG_PROCESS = 5;
+    constexpr uint16_t OB_TAG_FILE = 6;
 
     constexpr uint32_t IPC_COMPOSITOR = 0;
 
@@ -93,6 +115,24 @@ namespace cpos::sys {
 
     struct SysInfo {
         uint64_t total_ram;
+    };
+
+    struct ObDirEntry {
+        char name[64];
+        uint16_t tag;
+        uint16_t _pad;
+        uint32_t ref_count;
+        uint32_t handle_count;
+    };
+
+    struct ObInfo {
+        char name[64];
+        char type_name[32];
+        uint16_t tag;
+        uint16_t _pad;
+        uint32_t flags;
+        uint32_t ref_count;
+        uint32_t handle_count;
     };
 
     enum : uint32_t {
@@ -398,6 +438,34 @@ namespace cpos::sys {
 
     inline int64_t fb_set_mode(uint32_t width, uint32_t height) {
         return syscall2(SYS_FB_SET_MODE, (uint64_t)width, (uint64_t)height);
+    }
+
+    inline int64_t ob_open(const char* path, uint32_t rights = OB_RIGHT_READ) {
+        return syscall5(SYS_OB_OPEN, reinterpret_cast<uint64_t>(path), rights);
+    }
+
+    inline int64_t ob_close(uint32_t handle) {
+        return syscall5(SYS_OB_CLOSE, handle);
+    }
+
+    inline int64_t ob_read(uint32_t handle, void* buf, uint64_t len, uint64_t offset = 0) {
+        return syscall5(SYS_OB_READ, handle, reinterpret_cast<uint64_t>(buf), len, offset);
+    }
+
+    inline int64_t ob_write(uint32_t handle, const void* buf, uint64_t len, uint64_t offset = 0) {
+        return syscall5(SYS_OB_WRITE, handle, reinterpret_cast<uint64_t>(buf), len, offset);
+    }
+
+    inline int64_t ob_ioctl(uint32_t handle, uint64_t req, uint64_t arg = 0) {
+        return syscall5(SYS_OB_IOCTL, handle, req, arg);
+    }
+
+    inline int64_t ob_list(uint32_t dir_handle, ObDirEntry* out, uint64_t max_entries) {
+        return syscall5(SYS_OB_LIST, dir_handle, reinterpret_cast<uint64_t>(out), max_entries);
+    }
+
+    inline int64_t ob_stat(uint32_t handle, ObInfo* out) {
+        return syscall5(SYS_OB_STAT, handle, reinterpret_cast<uint64_t>(out));
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

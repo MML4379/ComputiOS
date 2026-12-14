@@ -396,6 +396,7 @@ def build_all() -> Path:
     cpfs_files: dict[str, Path] = {
         "cpos/system/cposkrnl.bin": kernel_bin,
         "cpos/system/fonts/ui.ttf": ASSETS_DIR / "fonts/Inter-Regular.ttf",
+        "cpos/system/fonts/terminal.ttf": ASSETS_DIR / "fonts/JetBrainsMono-Regular.ttf",
         "cpos/system/cursors/arrow.bmp": ASSETS_DIR / "cursors/arrow.bmp",
     }
 

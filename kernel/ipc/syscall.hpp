@@ -40,6 +40,13 @@ enum SYSCALL_NUMBER : uint64 {
     SYS_STATFS = 33,
     SYS_SET_TIME = 34,
     SYS_FB_SET_MODE = 35,
+    SYS_OB_OPEN = 36,
+    SYS_OB_CLOSE = 37,
+    SYS_OB_READ = 38,
+    SYS_OB_WRITE = 39,
+    SYS_OB_IOCTL = 40,
+    SYS_OB_LIST = 41,
+    SYS_OB_STAT = 42,
     SYS_MAX
 };
 

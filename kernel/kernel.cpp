@@ -28,6 +28,8 @@
 #include <proc/elf.hpp>
 #include <arch/x86_64/acpi.hpp>
 #include <arch/x86_64/apic.hpp>
+#include <obmgr/object.hpp>
+#include <obmgr/namespace.hpp>
 
 #define FB_INFO_PHYS 0x0008F000
 
@@ -91,6 +93,9 @@ extern "C" void kernel_main() {
     vmm::init();
     heap_init();
     kputs("CPOSKRNL: Memory Management System initialized.");
+
+    // Object Manager Initialization
+    obmgr::ob_init_namespace();
 
     // 4. Interrupt routing
     pic_remap();

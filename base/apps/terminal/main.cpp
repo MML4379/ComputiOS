@@ -1,15 +1,62 @@
 #include <cpos/syscall.hpp>
 #include <cpos/window.hpp>
+#include <cpos/ui.hpp>
+#include <cpos/font.hpp>
 
 namespace {
-    constexpr int MAX_LINES = 22;
+    constexpr int32_t WIN_W    = 640;
+    constexpr int32_t WIN_H    = 400;
+    constexpr int32_t STATUS_H = 26;
+    constexpr int32_t PAD_X    = 12;
+    constexpr int32_t PAD_Y    = 10;
+    constexpr int32_t LINE_H   = 17;
+    constexpr float   FONT_PX  = 14.0f;
+
+    constexpr int MAX_LINES = 19;
     constexpr int MAX_COLS  = 78;
+
+    cpos::ui::ThemeMode   g_mode   = cpos::ui::ThemeMode::Dark;
+    cpos::ui::AccentColor g_accent = cpos::ui::AccentColor::Blue;
+    cpos::ui::Palette     g_pal{};
 
     char g_lines[MAX_LINES][MAX_COLS + 1] = {};
     int  g_line_count = 0;
-    char g_cwd[128]   = "1:/users/michael";
+    char g_cwd[128] = "1:/cpos/system";
     char g_input[128] = {};
-    int  g_input_len  = 0;
+    int  g_input_len = 0;
+
+    void ob_append_str(char* buf, int& pos, int cap, const char* s) {
+        if (!s) return;
+        for (int i = 0; s[i] && pos < cap - 1; i++) buf[pos++] = s[i];
+        buf[pos] = '\0';
+    }
+
+    void ob_append_u32(char* buf, int& pos, int cap, uint32_t v) {
+        char tmp[16];
+        int len = 0;
+        if (v == 0) {
+            tmp[len++] = '0';
+        } else {
+            while (v > 0) {
+                tmp[len++] = static_cast<char>('0' + (v % 10));
+                v /= 10;
+            }
+        }
+        for (int i = len - 1; i >= 0 && pos < cap - 1; i--) buf[pos++] = tmp[i];
+        buf[pos] = '\0';
+    }
+
+    const char* ob_tag_name(uint16_t tag) {
+        switch (tag) {
+            case cpos::sys::OB_TAG_DIRECTORY: return "Dir ";
+            case cpos::sys::OB_TAG_DEVICE:    return "Dev ";
+            case cpos::sys::OB_TAG_SECTION:   return "Sec ";
+            case cpos::sys::OB_TAG_PORT:      return "Port";
+            case cpos::sys::OB_TAG_PROCESS:   return "Proc";
+            case cpos::sys::OB_TAG_FILE:      return "File";
+            default:                          return "Unk ";
+        }
+    }
 
     void push_line(const char* text) {
         if (g_line_count == MAX_LINES) {
@@ -21,12 +68,80 @@ namespace {
         cpos::gui::str_copy(g_lines[g_line_count++], text, MAX_COLS + 1);
     }
 
+    void cmd_obls(const char* arg) {
+        const char* path = (arg && arg[0]) ? arg : "\\";
+
+        int64_t h = cpos::sys::ob_open(path, cpos::sys::OB_RIGHT_READ);
+        if (h <= 0) {
+            push_line("obls: path not found or cannot open.");
+            return;
+        }
+
+        static cpos::sys::ObDirEntry entries[64];
+        int64_t count = cpos::sys::ob_list(static_cast<uint32_t>(h), entries, 64);
+        cpos::sys::ob_close(static_cast<uint32_t>(h));
+
+        if (count < 0) {
+            push_line("obls: target is not a directory.");
+            return;
+        }
+
+        if (count == 0) {
+            push_line("(empty)");
+            return;
+        }
+
+        for (int64_t i = 0; i < count; i++) {
+            char line[128] = {};
+            int p = 0;
+            ob_append_str(line, p, sizeof(line), "[");
+            ob_append_str(line, p, sizeof(line), ob_tag_name(entries[i].tag));
+            ob_append_str(line, p, sizeof(line), "] ");
+            ob_append_str(line, p, sizeof(line), entries[i].name);
+            ob_append_str(line, p, sizeof(line), "  (refs=");
+            ob_append_u32(line, p, sizeof(line), entries[i].ref_count);
+            ob_append_str(line, p, sizeof(line), ", handles=");
+            ob_append_u32(line, p, sizeof(line), entries[i].handle_count);
+            ob_append_str(line, p, sizeof(line), ")");
+            push_line(line);
+        }
+    }
+
+    void cmd_obstat(const char* arg) {
+        const char* path = (arg && arg[0]) ? arg : "\\";
+
+        int64_t h = cpos::sys::ob_open(path, cpos::sys::OB_RIGHT_READ);
+        if (h <= 0) {
+            push_line("obstat: path not found.");
+            return;
+        }
+
+        cpos::sys::ObInfo info{};
+        int64_t rc = cpos::sys::ob_stat(static_cast<uint32_t>(h), &info);
+        cpos::sys::ob_close(static_cast<uint32_t>(h));
+
+        if (rc != 0) {
+            push_line("obstat: failed to query object.");
+            return;
+        }
+
+        char line[128] = {};
+        int p = 0;
+        ob_append_str(line, p, sizeof(line), info.name);
+        ob_append_str(line, p, sizeof(line), " | type=");
+        ob_append_str(line, p, sizeof(line), info.type_name);
+        ob_append_str(line, p, sizeof(line), " | refs=");
+        ob_append_u32(line, p, sizeof(line), info.ref_count);
+        ob_append_str(line, p, sizeof(line), " | handles=");
+        ob_append_u32(line, p, sizeof(line), info.handle_count);
+        push_line(line);
+    }
+
     void resolve_path(const char* arg, char* out, int max_len) {
         if (!arg || !arg[0]) {
             cpos::gui::str_copy(out, g_cwd, max_len);
             return;
         }
-        // Absolute if it contains ":/"
         if (arg[0] && arg[1] == ':' && arg[2] == '/') {
             cpos::gui::str_copy(out, arg, max_len);
             return;
@@ -63,7 +178,7 @@ namespace {
         if (!cmd[0]) return true;
 
         if (cpos::gui::str_eq(cmd, "help")) {
-            push_line("Commands: help, ls, cd, cat, mkdir, rm, run, clear, exit");
+            push_line("Commands: help, ls, cd, cat, mkdir, rm, run, obls, obstat, clear, exit");
         } else if (cpos::gui::str_eq(cmd, "clear")) {
             g_line_count = 0;
         } else if (cpos::gui::str_eq(cmd, "exit")) {
@@ -106,7 +221,7 @@ namespace {
         } else if (cpos::gui::str_eq(cmd, "cat")) {
             char target[128];
             resolve_path(arg, target, sizeof(target));
-            int64_t fd = cpos::sys::open(target, 1 /* O_RDONLY */);
+            int64_t fd = cpos::sys::open(target, cpos::sys::O_READ);
             if (fd < 0) {
                 push_line("cat: cannot open file");
             } else {
@@ -130,28 +245,49 @@ namespace {
             char target[128];
             resolve_path(arg, target, sizeof(target));
             push_line(cpos::sys::spawn(target) > 0 ? "Spawned." : "run: spawn failed.");
+        } else if (cpos::gui::str_eq(cmd, "obls")) {
+            cmd_obls(arg);
+        } else if (cpos::gui::str_eq(cmd, "obstat")) {
+            cmd_obstat(arg);
         } else {
             push_line("Unknown command. Type 'help'.");
         }
         return true;
     }
 
-    void render(cpos::gui::Window& win) {
-        win.surface.clear(0x141824);
-        int32_t y = 10;
+    void render(cpos::gui::Window& win, cpos::TrueTypeFont* font) {
+        auto& s = win.surface;
+        const auto& pal = g_pal;
+
+        s.clear(pal.win_bg);
+
+        int32_t y = PAD_Y;
         for (int i = 0; i < g_line_count; i++) {
-            win.surface.draw_text(10, y, g_lines[i], 0xE6E6E6, 1);
-            y += 14;
+            cpos::ui::draw_label(s, font, PAD_X, y, g_lines[i], pal.text_primary, FONT_PX, 1);
+            y += LINE_H;
         }
-        char prompt[256] = {};
-        int p = 0;
-        for (int i = 0; g_cwd[i]; i++) prompt[p++] = g_cwd[i];
-        prompt[p++] = '>';
-        prompt[p++] = ' ';
-        for (int i = 0; i < g_input_len; i++) prompt[p++] = g_input[i];
-        prompt[p++] = '_';
-        prompt[p] = '\0';
-        win.surface.draw_text(10, y, prompt, 0x7CF29C, 1);
+
+        // Prompt prefix in accent color, live input buffer in primary text color
+        char prefix[140] = {};
+        int pp = 0;
+        ob_append_str(prefix, pp, sizeof(prefix), g_cwd);
+        ob_append_str(prefix, pp, sizeof(prefix), "> ");
+
+        char input_disp[132] = {};
+        int ip = 0;
+        ob_append_str(input_disp, ip, sizeof(input_disp), g_input);
+        ob_append_str(input_disp, ip, sizeof(input_disp), "_");
+
+        cpos::ui::draw_label(s, font, PAD_X, y, prefix, pal.accent_primary, FONT_PX, 1);
+        int32_t prefix_w = cpos::ui::measure_label(font, prefix, FONT_PX, 1);
+        cpos::ui::draw_label(s, font, PAD_X + prefix_w, y, input_disp, pal.text_primary, FONT_PX, 1);
+
+        // Bottom themed status bar
+        int32_t sy = WIN_H - STATUS_H;
+        s.fill_rect(0, sy, WIN_W, STATUS_H, pal.bar_bg);
+        s.fill_rect(0, sy, WIN_W, 1, pal.bar_border);
+        cpos::ui::draw_label(s, font, PAD_X, sy + 6, g_cwd, pal.text_secondary, 12.0f, 1);
+
         win.present();
     }
 }
@@ -159,10 +295,17 @@ namespace {
 int main() {
     cpos::gui::Window win;
     cpos::gui::get_user_home(g_cwd, sizeof(g_cwd));
-    if (!win.create("Terminal", 560, 360)) return 1;
+    if (!win.create("Terminal", WIN_W, WIN_H)) return 1;
 
-    push_line("ComputiOS Terminal v0.1 - type 'help'");
-    render(win);
+    cpos::TrueTypeFont term_font;
+    term_font.load_from_file("1:/cpos/system/fonts/terminal.ttf");
+    cpos::TrueTypeFont* font = term_font.valid() ? &term_font : nullptr;
+
+    cpos::ui::load_appearance(&g_mode, &g_accent);
+    g_pal = cpos::ui::make_palette(g_mode, g_accent);
+
+    push_line("ComputiOS Terminal v0.3 - type 'help'");
+    render(win, font);
 
     bool shift = false;
     cpos::sys::IpcMessage msg{};
@@ -181,10 +324,9 @@ int main() {
             } else if (ch == '\n') {
                 char echo[256] = {};
                 int p = 0;
-                for (int i = 0; g_cwd[i]; i++) echo[p++] = g_cwd[i];
-                echo[p++] = '>'; echo[p++] = ' ';
-                for (int i = 0; i < g_input_len; i++) echo[p++] = g_input[i];
-                echo[p] = '\0';
+                ob_append_str(echo, p, sizeof(echo), g_cwd);
+                ob_append_str(echo, p, sizeof(echo), "> ");
+                ob_append_str(echo, p, sizeof(echo), g_input);
                 push_line(echo);
 
                 bool keep_going = exec_command(g_input);
@@ -201,7 +343,7 @@ int main() {
                 g_input[g_input_len++] = ch;
                 g_input[g_input_len]   = '\0';
             }
-            render(win);
+            render(win, font);
         }
     }
     return 0;

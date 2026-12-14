@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/arch/x86_64/idt.hpp>
 #include <kernel/libk/types.hpp>
+#include <kernel/obmgr/handle_table.hpp>
 
 namespace scheduler {
     static constexpr int MAX_FDS = 16;
@@ -34,6 +35,7 @@ namespace scheduler {
         uint64 mmap_next;
         uint64 shm_next;
         FileDescriptor fds[MAX_FDS];
+        obmgr::HandleTable handles;
         alignas(16) uint8 fx_area[512];
     };
 

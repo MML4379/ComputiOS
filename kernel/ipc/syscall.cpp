@@ -36,6 +36,13 @@ extern "C" int64 sys_service_find(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_statfs(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_set_time(uint64, uint64, uint64, uint64, uint64);
 extern "C" int64 sys_fb_set_mode(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ob_open(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ob_close(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ob_read(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ob_write(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ob_ioctl(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ob_list(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64 sys_ob_stat(uint64, uint64, uint64, uint64, uint64);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -74,6 +81,13 @@ static syscall_fn table[SYS_MAX] = {
     sys_statfs,
     sys_set_time,
     sys_fb_set_mode,
+    sys_ob_open,
+    sys_ob_close,
+    sys_ob_read,
+    sys_ob_write,
+    sys_ob_ioctl,
+    sys_ob_list,
+    sys_ob_stat
 };
 
 extern "C" int64 syscall_dispatch(uint64 num, uint64 a, uint64 b, uint64 c, uint64 d, uint64 e) {

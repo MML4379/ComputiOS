@@ -14,7 +14,7 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 - An AHCI SATA DMA driver for reading and writing disks (`disk0`, etc.), plus PS/2 keyboard and mouse drivers.
 - A Virtual Filesystem (VFS) layer and **CPFS v2**, a custom journaling filesystem with real directory trees, block bitmaps, and a Write-Ahead Log (WAL) for atomic writes and crash replay.
 - An ELF64 loader that loads and runs user-space executables directly from disk.
-- A preemptive Ring 3 scheduler with process cleanup/reaping and address-space/SHM teardown on exit.
+- A preemptive Ring 3 scheduler with process cleanup/reaping and address-space/SHM teardown on exit with thread support.
 - A `syscall`/`sysretq` interface with per-process file descriptors, filesystem ops (`open`, `read`, `write`, `close`, `mkdir`, `readdir`), process management (`spawn`, `wait`, `exit`, `yield`), userspace memory (`mmap`/`munmap`), Shared Memory (`shm_create`/`shm_map`), and message-passing IPC (`ipc_send`/`ipc_recv`).
 - A **Ring 3 Desktop Compositor** (`desktop.elf`) with dirty-rectangle rendering, shared-memory window blitting, Z-ordering, draggable windows, taskbar, launcher menu, and power controls.
 - A **First-Boot Profile Wizard & Login Manager** (`login.elf`) supporting multi-user profiles, optional hashed passwords, session persistence, and logging out/switching users.
@@ -29,11 +29,13 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 - TrueType fonts
 - Themes
 
+## Current Work In Progress
+- Object Manager
+
 ## What I'm planning to add in the future (in no particular order)
-- Thread support in the scheduler.
+- Session Manager
 - A fat32 driver
 - Finishing libc
-- Refactoring the kernel 
 - More built-in userspace apps (`Notes`, `Settings`, etc.).
 - A USB HID driver for keyboards, mice, controllers, and such.
 - UEFI boot support (written myself, of course).

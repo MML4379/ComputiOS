@@ -60,25 +60,12 @@ All of the tools (with the exception of Powershell) stay the same. However, if y
 - **MacOS (Homebrew)**: `brew install llvm nasm qemu python make`
 
 ### Building and Running
-#### Windows 10/11
-Open PowerShell in the root of the repository:
-
-- To compile the kernel, user-space apps, and generate the disk image:
-  ```powershell
-  ./build.ps1
-  ```
-- To build and immediately boot ComputiOS in QEMU:
-  ```powershell
-  ./build.ps1 -Run
-  ```
-`build.ps1` handles cleaning/rebuilding into the `build/` directory and formatting the raw disk image with CPFS (v2) automatically.
-
-#### Linux or MacOS
-Open a terminal window in the root of the repository:
-
-- Run the following
-  ```bash
-  make -j # build disk.img
-  make run # build (if needed) and boot in QEMU
-  make clean # remove the build folder (build/)
-  ```
+The ComputiOS Build System relies entirely on Python so it can be built on most major OSes with ease.
+- To Build+Run:
+```bash
+python3 build.py --run
+```
+- To clean build directory:
+```bash
+python3 build.py --clean
+```

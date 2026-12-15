@@ -1,42 +1,43 @@
 #include "ps2_kb.hpp"
 #include "ps2.hpp"
-#include <kernel/libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 #include <kernel/libk/kprint.hpp>
 #include <kernel/libk/string.hpp>
 #include <kernel/drivers/kdm.hpp>
 
-static bool match_ps2_kb(const kdm::Device* d) {
-    return d && d->bus == kdm::BusType::PLATFORM && streq(d->name, "ps2-kb");
-}
+static const kdm::MatchRule g_ps2kb_rules[] = {
+    kdm::make_named_rule(kdm::BusType::PLATFORM, "ps2-kb", 10),
+};
 
 static int kb_open(void*)  { return 0; }
 static int kb_close(void*) { return 0; }
 
-static int kb_read(void*, void* buf, size_t n) {
+static int64_t kb_read(void*, void* buf, size_t n, uint64_t) {
     if (!buf || n == 0) return 0;
 
-    uint8* out = (uint8*)buf;
+    uint8_t* out = (uint8_t*)buf;
     size_t got = 0;
 
     while (got < n) {
-        uint8 b = 0;
-        if (!ps2::kb_try_read(&b)) break; // pointer-based
+        uint8_t b = 0;
+        if (!ps2::kb_try_read(&b)) break;
         out[got++] = b;
     }
 
-    return (int)got;
+    return (int64_t)got;
 }
 
-static int kb_write(void*, const void*, size_t) { return -1; }
-static int kb_ioctl(void*, uint64, uint64) { return -1; }
+static int64_t kb_write(void*, const void*, size_t, uint64_t) { return -1; }
+static int64_t kb_ioctl(void*, uint64_t, uint64_t) { return -1; }
 
 static bool kb_probe(kdm::Device*) {
-    // Safe to call multiple times
     ps2::init_controller();
 
     kdm::DevNode node{};
-    node.name = "kb0";
-    node.type = kdm::DevType::CHAR;
+    node.name = "Keyboard0";
+    node.type = kdm::DevType::INPUT;
+    node.unit_id = 0;
     node.ctx = nullptr;
 
     node.ops.open = kb_open;
@@ -46,23 +47,24 @@ static bool kb_probe(kdm::Device*) {
     node.ops.ioctl = kb_ioctl;
 
     if (!kdm::kdm_publish_devnode(node)) {
-        kprintf("ps2-kb: failed to publish devnode kb0\n");
+        kprintf("ps2-kb: failed to publish devnode Keyboard0\n");
         return false;
     }
 
-    kprintf("ps2-kb: ready (DEV:/kb0/)\n");
+    kprintf("ps2-kb: ready (\\Devices\\Keyboard0)\n");
     return true;
 }
 
-static void kb_remove(kdm::Device*) {} // no-op for now
+static void kb_remove(kdm::Device*) {}
 
-static kdm::Driver g_ps2kb;
 extern "C" void ps2_kb_register() {
-    g_ps2kb.name = "ps2-kb";
-    g_ps2kb.bus = kdm::BusType::PLATFORM;
-    g_ps2kb.match = match_ps2_kb;
-    g_ps2kb.probe = kb_probe;
-    g_ps2kb.remove = kb_remove;
+    kdm::Driver drv{};
+    drv.name = "ps2-kb";
+    drv.bus = kdm::BusType::PLATFORM;
+    drv.rules = g_ps2kb_rules;
+    drv.rule_count = 1;
+    drv.probe = kb_probe;
+    drv.remove = kb_remove;
 
-    kdm::kdm_register_driver(g_ps2kb);
+    kdm::kdm_register_driver(drv);
 }

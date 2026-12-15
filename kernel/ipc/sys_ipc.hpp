@@ -1,7 +1,8 @@
 #pragma once
-#include <kernel/libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 
 namespace ipc {
-    void set_compositor_pid(uint32 pid);
-    void on_process_exit(uint32 pid);
+    void set_compositor_pid(uint32_t pid);
+    void on_process_exit(uint32_t pid);
 }

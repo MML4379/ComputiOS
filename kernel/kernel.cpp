@@ -6,7 +6,8 @@
 #include <arch/x86_64/gdt.hpp>
 #include <arch/x86_64/tss.hpp>
 #include <libk/kprint.hpp>
-#include <libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 #include <arch/x86_64/idt.hpp>
 #include <arch/x86_64/pic.hpp>
 #include <arch/x86_64/serial.hpp>
@@ -42,12 +43,12 @@ extern "C" {
 }
 
 struct BootFramebuffer {
-    uint64 phys_base;
-    uint32 width;
-    uint32 height;
-    uint32 pitch;
-    uint32 bpp;
-    uint32 format;
+    uint64_t phys_base;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t bpp;
+    uint32_t format;
 } __attribute__((packed));
 
 BootFramebuffer boot_fb;
@@ -58,10 +59,10 @@ struct BootInfo {
 
 BootInfo* bootinfo = (BootInfo*)FB_INFO_PHYS;
 
-extern "C" void enter_usermode(uint64 rip, uint64 rsp);
+extern "C" void enter_usermode(uint64_t rip, uint64_t rsp);
 
 static void enable_sse() {
-    uint64 cr0, cr4;
+    uint64_t cr0, cr4;
     asm volatile("mov %%cr0, %0" : "=r"(cr0));
     cr0 &= ~(1ULL << 2); // clear EM
     cr0 |= (1ULL << 1); // set MP
@@ -137,7 +138,7 @@ extern "C" void kernel_main() {
     kdm::kdm_bind_all();
     kputs("CPOSKRNL: KDM device/driver bind complete.");
 
-    uint8 sector0[512] = {};
+    uint8_t sector0[512] = {};
     if (ahci::read_sectors(0, 0, 1, sector0)) {
         kprintf("AHCI LBA0 read OK! sig=%x %x first4=%x %x %x %x\n",
                 sector0[510], sector0[511],

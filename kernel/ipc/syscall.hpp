@@ -1,10 +1,11 @@
 #pragma once
 
-#include <libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 
-using syscall_fn = int64(*)(uint64, uint64, uint64, uint64, uint64);
+using syscall_fn = int64_t(*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
-enum SYSCALL_NUMBER : uint64 {
+enum SYSCALL_NUMBER : uint64_t {
     SYS_WRITE = 1,
     SYS_EXIT = 2,
     SYS_OPEN = 3,
@@ -50,81 +51,81 @@ enum SYSCALL_NUMBER : uint64 {
     SYS_MAX
 };
 
-constexpr uint32 TYPE_FILE = 1;
-constexpr uint32 TYPE_DIR = 2;
+constexpr uint32_t TYPE_FILE = 1;
+constexpr uint32_t TYPE_DIR = 2;
 
-constexpr uint32 INPUT_NONE = 0;
-constexpr uint32 INPUT_KEY = 1;
-constexpr uint32 INPUT_MOUSE = 2;
+constexpr uint32_t INPUT_NONE = 0;
+constexpr uint32_t INPUT_KEY = 1;
+constexpr uint32_t INPUT_MOUSE = 2;
 
-constexpr uint32 KEY_LWIN = 0x15B;
-constexpr uint32 KEY_RWIN = 0x15C;
+constexpr uint32_t KEY_LWIN = 0x15B;
+constexpr uint32_t KEY_RWIN = 0x15C;
 
-constexpr uint32 PROT_READ = 1u << 0;
-constexpr uint32 PROT_WRITE = 1u << 1;
+constexpr uint32_t PROT_READ = 1u << 0;
+constexpr uint32_t PROT_WRITE = 1u << 1;
 
 struct DirEntry {
     char name[248];
-    uint64 size;
-    uint32 type;
+    uint64_t size;
+    uint32_t type;
 };
 
 struct FbInfo {
-    uint32 width;
-    uint32 height;
-    uint32 pitch;
-    uint32 bpp;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t bpp;
 };
 
 struct InputEvent {
-    uint32 type;
-    uint32 code;
-    int32 dx;
-    int32 dy;
-    uint32 buttons;
+    uint32_t type;
+    uint32_t code;
+    int32_t dx;
+    int32_t dy;
+    uint32_t buttons;
 };
 
 struct RtcTime {
-    uint16 year;
-    uint8 month;
-    uint8 day;
-    uint8 hour;
-    uint8 minute;
-    uint8 second;
+    uint16_t year;
+    uint8_t month;
+    uint8_t day;
+    uint8_t hour;
+    uint8_t minute;
+    uint8_t second;
 };
 
-inline int64 fb_info(FbInfo* out) {
-    int64 ret;
+inline int64_t fb_info(FbInfo* out) {
+    int64_t ret;
     asm volatile("syscall" : "=a"(ret) : "a"(SYS_FB_INFO), "D"(out) : "rcx", "r11", "memory");
     return ret;
 }
 
-inline uint32* fb_map() {
-    int64 ret;
+inline uint32_t* fb_map() {
+    int64_t ret;
     asm volatile("syscall" : "=a"(ret) : "a"(SYS_FB_MAP) : "rcx", "r11", "memory");
-    return (ret > 0) ? reinterpret_cast<uint32*>(ret) : nullptr;
+    return (ret > 0) ? reinterpret_cast<uint32_t*>(ret) : nullptr;
 }
 
-inline int64 input_poll(InputEvent* out) {
-    int64 ret;
+inline int64_t input_poll(InputEvent* out) {
+    int64_t ret;
     asm volatile("syscall" : "=a"(ret) : "a"(SYS_INPUT_POLL), "D"(out) : "rcx", "r11", "memory");
     return ret;
 }
 
-inline int64 get_time(RtcTime* out) {
-    int64 ret;
+inline int64_t get_time(RtcTime* out) {
+    int64_t ret;
     asm volatile("syscall" : "=a"(ret) : "a"(SYS_GET_TIME), "D"(out) : "rcx", "r11", "memory");
     return ret;
 }
 
-inline int64 power(uint64 cmd) {
-    int64 ret;
+inline int64_t power(uint64_t cmd) {
+    int64_t ret;
     asm volatile("syscall" : "=a"(ret) : "a"(SYS_POWER), "D"(cmd) : "rcx", "r11", "memory");
     return ret;
 }
 
-inline int64 spawn(const char* path) {
-    int64 ret;
+inline int64_t spawn(const char* path) {
+    int64_t ret;
     asm volatile(
         "syscall"
         : "=a"(ret)
@@ -134,8 +135,8 @@ inline int64 spawn(const char* path) {
     return ret;
 }
 
-inline int64 wait(int64 pid, int64* status = nullptr) {
-    int64 ret;
+inline int64_t wait(int64_t pid, int64_t* status = nullptr) {
+    int64_t ret;
     asm volatile(
         "syscall"
         : "=a"(ret)
@@ -145,8 +146,8 @@ inline int64 wait(int64 pid, int64* status = nullptr) {
     return ret;
 }
 
-inline int64 mkdir(const char* path) {
-    int64 ret;
+inline int64_t mkdir(const char* path) {
+    int64_t ret;
     asm volatile(
         "syscall"
         : "=a"(ret)
@@ -156,8 +157,8 @@ inline int64 mkdir(const char* path) {
     return ret;
 }
 
-inline int64 readdir(const char* path, DirEntry* out, uint64 max_entries) {
-    int64 ret;
+inline int64_t readdir(const char* path, DirEntry* out, uint64_t max_entries) {
+    int64_t ret;
     asm volatile(
         "syscall"
         : "=a"(ret)
@@ -167,8 +168,8 @@ inline int64 readdir(const char* path, DirEntry* out, uint64 max_entries) {
     return ret;
 }
 
-inline int64 unlink(const char* path) {
-    int64 ret;
+inline int64_t unlink(const char* path) {
+    int64_t ret;
     asm volatile(
         "syscall"
         : "=a"(ret)
@@ -178,19 +179,19 @@ inline int64 unlink(const char* path) {
     return ret;
 }
 
-inline void* mmap(uint64 size, uint32 prot = PROT_READ | PROT_WRITE) {
-    int64 ret;
+inline void* mmap(uint64_t size, uint32_t prot = PROT_READ | PROT_WRITE) {
+    int64_t ret;
     asm volatile(
         "syscall"
         : "=a"(ret)
-        : "a"(SYS_MMAP), "D"(size), "S"((uint64)prot)
+        : "a"(SYS_MMAP), "D"(size), "S"((uint64_t)prot)
         : "rcx", "r11", "memory"
     );
     return (ret > 0) ? reinterpret_cast<void*>(ret) : nullptr;
 }
 
-inline int64 munmap(void* addr, uint64 size) {
-    int64 ret;
+inline int64_t munmap(void* addr, uint64_t size) {
+    int64_t ret;
     asm volatile(
         "syscall"
         : "=a"(ret)
@@ -200,4 +201,4 @@ inline int64 munmap(void* addr, uint64 size) {
     return ret;
 }
 
-extern "C" int64 syscall_dispatch(uint64 num, uint64 a, uint64 b, uint64 c, uint64 d, uint64 e);
+extern "C" int64_t syscall_dispatch(uint64_t num, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);

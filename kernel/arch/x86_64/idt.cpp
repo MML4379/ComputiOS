@@ -2,27 +2,27 @@
 #include "pic.hpp"
 #include <drivers/input/ps2.hpp>
 
-extern "C" void idt_flush(uint64);
+extern "C" void idt_flush(uint64_t);
 extern "C" void *isr_stub_table[];
 
 extern "C" void exception_dispatch(InterruptFrame* frame);
-extern "C" uint64 irq_dispatch(InterruptFrame* frame);
+extern "C" uint64_t irq_dispatch(InterruptFrame* frame);
 extern "C" void isr_spurious();
 
 static IdtEntry idt[256];
 static IdtDescriptor idt_desc;
 
-static constexpr uint16 KERNEL_CS = 0x08;
+static constexpr uint16_t KERNEL_CS = 0x08;
 
-static void set_gate(int vec, void* handler, uint8 ist = 0) {
-    uint64 addr = (uint64)handler;
+static void set_gate(int vec, void* handler, uint8_t ist = 0) {
+    uint64_t addr = (uint64_t)handler;
     idt[vec] = {
-        (uint16)(addr & 0xFFFF),
+        (uint16_t)(addr & 0xFFFF),
         KERNEL_CS,
         ist,
         0x8E,
-        (uint16)((addr >> 16) & 0xFFFF),
-        (uint32)(addr >> 32),
+        (uint16_t)((addr >> 16) & 0xFFFF),
+        (uint32_t)(addr >> 32),
         0
     };
 }
@@ -33,6 +33,6 @@ void idt_init() {
     }
     set_gate(0xFF, (void*)isr_spurious, 0);
 
-    idt_desc = { sizeof(idt) - 1, (uint64)&idt };
-    idt_flush((uint64)&idt_desc);
+    idt_desc = { sizeof(idt) - 1, (uint64_t)&idt };
+    idt_flush((uint64_t)&idt_desc);
 }

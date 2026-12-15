@@ -3,8 +3,8 @@
 #include <libk/memory.hpp>
 
 extern "C" {
-    uint64 strlen(const char* s) {
-        uint64 len = 0;
+    uint64_t strlen(const char* s) {
+        uint64_t len = 0;
         while (s[len] != '\0') {
             ++len;
         }
@@ -12,7 +12,7 @@ extern "C" {
     }
 
     int strcmp(const char* a, const char* b) {
-        uint64 i = 0;
+        uint64_t i = 0;
         while (a[i] != '\0' && b[i] != '\0') {
             if (a[i] < b[i]) return -1;
             if (a[i] > b[i]) return 1;
@@ -21,8 +21,8 @@ extern "C" {
         return 0;
     }
 
-    int strncmp(const char* a, const char* b, uint64 n) {
-        for (uint64 i = 0; i < n; ++i) {
+    int strncmp(const char* a, const char* b, uint64_t n) {
+        for (uint64_t i = 0; i < n; ++i) {
             char ca = a[i];
             char cb = b[i];
             if (ca == '\0' && cb == '\0') return 0;
@@ -34,7 +34,7 @@ extern "C" {
     }
 
     char* strcpy(char* dst, const char* src) {
-        uint64 i = 0;
+        uint64_t i = 0;
         while (true) {
             dst[i] = src[i];
             if (src[i] == '\0') break;
@@ -43,8 +43,8 @@ extern "C" {
         return dst;
     }
 
-    char* strncpy(char* dst, const char* src, uint64 n) {
-        uint64 i = 0;
+    char* strncpy(char* dst, const char* src, uint64_t n) {
+        uint64_t i = 0;
         for (; i < n && src[i] != '\0'; ++i) {
             dst[i] = src[i];
         }

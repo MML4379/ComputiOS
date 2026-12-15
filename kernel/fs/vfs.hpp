@@ -1,27 +1,28 @@
 #pragma once
-#include <libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 
 namespace vfs {
-    static constexpr uint32 TYPE_FILE = 1;
-    static constexpr uint32 TYPE_DIR  = 2;
+    static constexpr uint32_t TYPE_FILE = 1;
+    static constexpr uint32_t TYPE_DIR  = 2;
 
     struct FileInfo {
-        uint64 size;
-        uint32 flags;// TYPE_FILE or TYPE_DIR
+        uint64_t size;
+        uint32_t flags;// TYPE_FILE or TYPE_DIR
     };
 
     struct DirEntry {
         char name[248];
-        uint64 size;
-        uint32 type; // TYPE_FILE or TYPE_DIR
+        uint64_t size;
+        uint32_t type; // TYPE_FILE or TYPE_DIR
     };
 
     struct FsStats {
-        uint64 block_size;
-        uint64 total_blocks;
-        uint64 used_blocks;
-        uint64 free_blocks;
-        uint64 inode_count;
+        uint64_t block_size;
+        uint64_t total_blocks;
+        uint64_t used_blocks;
+        uint64_t free_blocks;
+        uint64_t inode_count;
     };
 
     struct FsOps {

@@ -1,13 +1,14 @@
 #pragma once
 #include <kernel/arch/x86_64/idt.hpp>
-#include <kernel/libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 #include <kernel/obmgr/handle_table.hpp>
 
 namespace scheduler {
     static constexpr int MAX_FDS = 16;
-    static constexpr uint32 CAP_DRIVER = 1u << 0;
+    static constexpr uint32_t CAP_DRIVER = 1u << 0;
 
-    enum class State : uint8 {
+    enum class State : uint8_t {
         UNUSED = 0,
         READY,
         RUNNING,
@@ -17,35 +18,35 @@ namespace scheduler {
 
     struct FileDescriptor {
         bool used;
-        uint32 flags;
-        uint64 offset;
+        uint32_t flags;
+        uint64_t offset;
         char path[128];
     };
 
     struct Process {
-        uint32 pid;
-        uint32 parent_pid;
-        uint32 caps;
-        int64 exit_code;
+        uint32_t pid;
+        uint32_t parent_pid;
+        uint32_t caps;
+        int64_t exit_code;
         State state;
-        uint64 cr3;
-        uint64 kernel_stack_base;
-        uint64 kernel_stack_top;
-        uint64 saved_rsp;
-        uint64 mmap_next;
-        uint64 shm_next;
+        uint64_t cr3;
+        uint64_t kernel_stack_base;
+        uint64_t kernel_stack_top;
+        uint64_t saved_rsp;
+        uint64_t mmap_next;
+        uint64_t shm_next;
         FileDescriptor fds[MAX_FDS];
         obmgr::HandleTable handles;
-        alignas(16) uint8 fx_area[512];
+        alignas(16) uint8_t fx_area[512];
     };
 
     void init();
     int create_user_process(const void* code, size_t code_size);
-    uint64 schedule(InterruptFrame* frame);
-    int spawn_address_space(uint64 cr3, uint64 entry_rip, uint64 user_rsp);
+    uint64_t schedule(InterruptFrame* frame);
+    int spawn_address_space(uint64_t cr3, uint64_t entry_rip, uint64_t user_rsp);
     Process* current();
-    void exit_current(int64 status = 0);
-    int wait_pid(int pid, int64* out_status);
+    void exit_current(int64_t status = 0);
+    int wait_pid(int pid, int64_t* out_status);
     void reap();
-    void set_caps(int pid, uint32 caps);
+    void set_caps(int pid, uint32_t caps);
 }

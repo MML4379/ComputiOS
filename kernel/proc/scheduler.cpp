@@ -7,14 +7,14 @@
 #include <kernel/libk/kprint.hpp>
 #include <kernel/ipc/sys_ipc.hpp>
 
-extern "C" uint64 g_current_kstack = 0;
-extern "C" uint8 kernel_stack_top[];
+extern "C" uint64_t g_current_kstack = 0;
+extern "C" uint8_t kernel_stack_top[];
 
 namespace scheduler {
     static constexpr int MAX_PROCS = 32;
     static constexpr size_t KSTACK_SIZE = 16384; // 16 KiB per-task kernel stack
-    static constexpr uint64 USER_CODE = 0x0000008000000000ull; // pml4[1]
-    static constexpr uint64 USER_STACK = 0x0000008000010000ull;
+    static constexpr uint64_t USER_CODE = 0x0000008000000000ull; // pml4[1]
+    static constexpr uint64_t USER_STACK = 0x0000008000010000ull;
 
     static Process g_procs[MAX_PROCS];
     static int g_current = 0;
@@ -24,33 +24,33 @@ namespace scheduler {
     static_assert(__builtin_offsetof(InterruptFrame, rip) == 136, "rip offset mismatch");
     static_assert(alignof(Process) >= 16, "Process must be 16-byte aligned for FXSAVE");
 
-    static inline uint64 read_cr3() {
-        uint64 cr3;
+    static inline uint64_t read_cr3() {
+        uint64_t cr3;
         asm volatile("mov %%cr3, %0" : "=r"(cr3));
         return cr3;
     }
 
-    static inline void write_cr3(uint64 cr3) {
+    static inline void write_cr3(uint64_t cr3) {
         asm volatile("mov %0, %%cr3" :: "r"(cr3) : "memory");
     }
 
-    static inline void fx_save(uint8 area[512]) {
+    static inline void fx_save(uint8_t area[512]) {
         asm volatile("fxsave64 %0" : "=m"(*area) :: "memory");
     }
 
-    static inline void fx_restore(const uint8 area[512]) {
+    static inline void fx_restore(const uint8_t area[512]) {
         asm volatile("fxrstor64 %0" :: "m"(*area) : "memory");
     }
 
-    static void init_fx_area(uint8 area[512]) {
+    static void init_fx_area(uint8_t area[512]) {
         memset(area, 0, 512);
-        *reinterpret_cast<uint16*>(area + 0) = 0x037Fu; // default x87 FCW
-        *reinterpret_cast<uint32*>(area + 24) = 0x1F80u; // default MXCSR
+        *reinterpret_cast<uint16_t*>(area + 0) = 0x037Fu; // default x87 FCW
+        *reinterpret_cast<uint32_t*>(area + 24) = 0x1F80u; // default MXCSR
     }
 
     void init() {
         // Make sure this is never 0 even if a syscall runs before the context switch
-        g_current_kstack = (uint64)kernel_stack_top;
+        g_current_kstack = (uint64_t)kernel_stack_top;
 
         for (int i = 0; i < MAX_PROCS; i++) {
             g_procs[i] = {};
@@ -81,25 +81,25 @@ namespace scheduler {
         }
         if (slot < 0) return -1;
 
-        uint64 cr3 = vmm::create_address_space();
+        uint64_t cr3 = vmm::create_address_space();
         if (!cr3) return -1;
 
-        uint64 code_phys = pmm::alloc_frame();
-        uint64 stack_phys = pmm::alloc_frame();
+        uint64_t code_phys = pmm::alloc_frame();
+        uint64_t stack_phys = pmm::alloc_frame();
         if (!code_phys || !stack_phys) return -1;
 
         memset((void*)code_phys, 0, 4096);
         memset((void*)stack_phys, 0, 4096);
         memcpy((void*)code_phys, code, code_size);
 
-        uint64 uflags = vmm::PAGE_PRESENT | vmm::PAGE_RW | vmm::PAGE_USER;
+        uint64_t uflags = vmm::PAGE_PRESENT | vmm::PAGE_RW | vmm::PAGE_USER;
         if (!vmm::map_page_in(cr3, USER_CODE, code_phys, uflags)) return -1;
         if (!vmm::map_page_in(cr3, USER_STACK, stack_phys, uflags)) return -1;
 
-        uint8* kstack = (uint8*)kmalloc(KSTACK_SIZE);
+        uint8_t* kstack = (uint8_t*)kmalloc(KSTACK_SIZE);
         if (!kstack) return -1;
 
-        uint64 ktop = ((uint64)(kstack + KSTACK_SIZE)) & ~0xFull;
+        uint64_t ktop = ((uint64_t)(kstack + KSTACK_SIZE)) & ~0xFull;
 
         // Build an initial InterruptFrame at the top of the task's kernel stack.
         InterruptFrame* f = (InterruptFrame*)(ktop - sizeof(InterruptFrame));
@@ -114,19 +114,19 @@ namespace scheduler {
         p = {};
         p.handles.init();
         init_fx_area(p.fx_area);
-        p.pid = (uint32)slot;
+        p.pid = (uint32_t)slot;
         p.state = State::READY;
         p.cr3 = cr3;
-        p.kernel_stack_base = (uint64)kstack;
+        p.kernel_stack_base = (uint64_t)kstack;
         p.kernel_stack_top = ktop;
-        p.saved_rsp = (uint64)f;
+        p.saved_rsp = (uint64_t)f;
         p.mmap_next = 0x0000010000000000ULL; // pml4[2], isolated from ELF/stack in pml4[1]
         p.shm_next = 0x0000020000000000ULL; // pml4[4]
 
         return slot;
     }
 
-    int spawn_address_space(uint64 cr3, uint64 entry_rip, uint64 user_rsp) {
+    int spawn_address_space(uint64_t cr3, uint64_t entry_rip, uint64_t user_rsp) {
         if (!cr3 || !entry_rip || !user_rsp) return -1;
 
         reap();
@@ -140,10 +140,10 @@ namespace scheduler {
         }
         if (slot < 0) return -1;
 
-        uint8* kstack = (uint8*)kmalloc(KSTACK_SIZE);
+        uint8_t* kstack = (uint8_t*)kmalloc(KSTACK_SIZE);
         if (!kstack) return -1;
 
-        uint64 ktop = ((uint64)(kstack + KSTACK_SIZE)) & ~0xFull;
+        uint64_t ktop = ((uint64_t)(kstack + KSTACK_SIZE)) & ~0xFull;
 
         InterruptFrame* f = (InterruptFrame*)(ktop - sizeof(InterruptFrame));
         memset(f, 0, sizeof(InterruptFrame));
@@ -157,25 +157,25 @@ namespace scheduler {
         p = {};
         p.handles.init();
         init_fx_area(p.fx_area);
-        p.pid = (uint32)slot;
+        p.pid = (uint32_t)slot;
         p.parent_pid = g_procs[g_current].pid;
         p.state = State::READY;
         p.cr3 = cr3;
-        p.kernel_stack_base = (uint64)kstack;
+        p.kernel_stack_base = (uint64_t)kstack;
         p.kernel_stack_top = ktop;
-        p.saved_rsp = (uint64)f;
+        p.saved_rsp = (uint64_t)f;
         p.mmap_next = 0x0000010000000000ULL; // pml4[2], isolated from ELF/stack in pml4[1]
         p.shm_next = 0x0000020000000000ULL; // pml4[4]
 
         return slot;
     }
 
-    uint64 schedule(InterruptFrame* frame) {
-        if (!g_ready) return (uint64)frame;
+    uint64_t schedule(InterruptFrame* frame) {
+        if (!g_ready) return (uint64_t)frame;
 
         // Save current task's InterruptFrame pointer
         Process& cur = g_procs[g_current];
-        cur.saved_rsp = (uint64)frame;
+        cur.saved_rsp = (uint64_t)frame;
         if (cur.state == State::RUNNING) {
             cur.state = State::READY;
         }
@@ -196,7 +196,7 @@ namespace scheduler {
         if (next != g_current) {
             fx_save(cur.fx_area);
 
-            uint64 old_cr3 = cur.cr3;
+            uint64_t old_cr3 = cur.cr3;
             g_current = next;
 
             if (np.kernel_stack_top != 0) {
@@ -236,18 +236,18 @@ namespace scheduler {
             Process& p = g_procs[i];
 
             if (p.state == State::DEAD) {
-                uint64 before = pmm::free_frames();
+                uint64_t before = pmm::free_frames();
                 cleanup_process(p);
-                uint64 reclaimed = pmm::free_frames() - before;
+                uint64_t reclaimed = pmm::free_frames() - before;
                 kprintf("SCHEDULER: reaped PID %u (exit=%d, freed %u frames)\n",
-                        p.pid, (int)p.exit_code, (uint32)reclaimed);
+                        p.pid, (int)p.exit_code, (uint32_t)reclaimed);
                 p = {};
                 p.state = State::UNUSED;
             }
         }
     }
 
-    void set_caps(int pid, uint32 caps) {
+    void set_caps(int pid, uint32_t caps) {
         for (int i = 0; i < MAX_PROCS; i++) {
             if (g_procs[i].state != State::UNUSED && (int)g_procs[i].pid == pid) {
                 g_procs[i].caps = caps;
@@ -260,7 +260,7 @@ namespace scheduler {
         return &g_procs[g_current];
     }
 
-    void exit_current(int64 status) {
+    void exit_current(int64_t status) {
         if (g_current == 0) return;
 
         Process& cur = g_procs[g_current];
@@ -291,8 +291,8 @@ namespace scheduler {
         for (;;) asm volatile("hlt");
     }
 
-    int wait_pid(int pid, int64* out_status) {
-        uint32 me = g_procs[g_current].pid;
+    int wait_pid(int pid, int64_t* out_status) {
+        uint32_t me = g_procs[g_current].pid;
         if (pid <= 0 || pid >= MAX_PROCS) return -1;
 
         Process& child = g_procs[pid];
@@ -305,7 +305,7 @@ namespace scheduler {
             asm volatile("sti; hlt; cli");
         }
 
-        int64 code = child.exit_code;
+        int64_t code = child.exit_code;
         cleanup_process(child);
         child = {};
         child.state = State::UNUSED;

@@ -1,6 +1,7 @@
 #pragma once
-#include <kernel/libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 
 void pic_remap();
 void pic_unmask();
-void pic_send_eoi(uint8 irq);
+void pic_send_eoi(uint8_t irq);

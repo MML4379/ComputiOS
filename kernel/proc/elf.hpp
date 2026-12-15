@@ -1,5 +1,6 @@
 #pragma once
-#include <libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 
 namespace elf {
     int spawn_from_memory(const void* data, size_t size);

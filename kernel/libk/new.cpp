@@ -1,4 +1,5 @@
-#include <libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 #include <mm/heap.hpp>
 
 using size_t = decltype(sizeof(0));

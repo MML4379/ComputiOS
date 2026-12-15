@@ -1,7 +1,8 @@
 #pragma once
-#include <libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 
 namespace udm {
-    static constexpr uint32 MSG_IRQ = 100;
-    void on_irq(uint8 irq);
+    static constexpr uint32_t MSG_IRQ = 100;
+    void on_irq(uint8_t irq);
 }

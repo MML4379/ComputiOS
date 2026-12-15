@@ -12,8 +12,8 @@
 #define ICW4_8086 0x01
 
 void pic_remap() {
-    uint8 a1 = inb(PIC1_DATA);
-    uint8 a2 = inb(PIC2_DATA);
+    uint8_t a1 = inb(PIC1_DATA);
+    uint8_t a2 = inb(PIC2_DATA);
 
     // start init
     outb(PIC1_COMMAND, ICW1_INIT | ICW1_ICW4);
@@ -43,7 +43,7 @@ void pic_unmask() {
     outb(PIC2_DATA, 0xFF); // all masked on slave
 }
 
-void pic_send_eoi(uint8 irq) {
+void pic_send_eoi(uint8_t irq) {
     if (irq >= 8) {
         outb(PIC2_COMMAND, 0x20);
     }

@@ -13,7 +13,7 @@
 extern "C" void exception_dispatch(InterruptFrame* frame) {
     if (frame->vector == 14) {
         auto info = decode_pf(frame->error);
-        uint64 cr2;
+        uint64_t cr2;
         asm volatile("mov %%cr2, %0" : "=r"(cr2));
 
         if (info.reserved) {
@@ -23,8 +23,8 @@ extern "C" void exception_dispatch(InterruptFrame* frame) {
             panic_stop(stop::MM_PF_PROTECTION, "Page fault: protection violation", cr2, frame->error, frame->rip, frame->rsp);
         }
         if (!info.present && cr2 >= KERNEL_HEAP_START && cr2 < KERNEL_HEAP_END) {
-            uint64 page = cr2 & ~0xFFFULL;
-            uint64 phys = (uint64)pmm::alloc_frame();
+            uint64_t page = cr2 & ~0xFFFULL;
+            uint64_t phys = (uint64_t)pmm::alloc_frame();
             if (!phys) {
                 panic_stop(stop::MM_OUT_OF_MEMORY, "Out of physical memory in #PF handler", cr2, frame->error, frame->rip, frame->rsp);
             }
@@ -35,15 +35,15 @@ extern "C" void exception_dispatch(InterruptFrame* frame) {
         panic_stop(stop::CPU_PAGE_FAULT, "Unhandled page fault", cr2, frame->error, frame->rip, frame->rsp);
     }
 
-    uint32 code = stop::CPU_UNHANDLED_EXCEPTION;
+    uint32_t code = stop::CPU_UNHANDLED_EXCEPTION;
     if (frame->vector < 32) {
-        code = stop::make(stop::CAT_CPU, (uint16)frame->vector);
+        code = stop::make(stop::CAT_CPU, (uint16_t)frame->vector);
     }
     panic_stop(code, "Unhandled CPU exception", frame->vector, frame->error, frame->rip, frame->rsp);
 }
 
-extern "C" uint64 irq_dispatch(InterruptFrame* f) {
-    uint8 irq = f->vector - 32;
+extern "C" uint64_t irq_dispatch(InterruptFrame* f) {
+    uint8_t irq = f->vector - 32;
 
     if (irq == 1 || irq == 12) {
         ps2::on_irq(irq);
@@ -62,5 +62,5 @@ extern "C" uint64 irq_dispatch(InterruptFrame* f) {
         return scheduler::schedule(f);
     }
 
-    return (uint64)f;
+    return (uint64_t)f;
 }

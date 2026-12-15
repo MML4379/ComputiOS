@@ -1,4 +1,5 @@
-#include <kernel/libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 #include <kernel/libk/kprint.hpp>
 #include <kernel/libk/memory.hpp>
 #include <kernel/fs/vfs.hpp>
@@ -6,21 +7,21 @@
 #include <kernel/proc/scheduler.hpp>
 
 namespace {
-    constexpr uint64 USER_ADDR_LIMIT = 0x0000800000000000ULL;
+    constexpr uint64_t USER_ADDR_LIMIT = 0x0000800000000000ULL;
 
-    constexpr uint32 O_READ   = 1u << 0;
-    constexpr uint32 O_WRITE  = 1u << 1;
-    constexpr uint32 O_CREATE = 1u << 2;
-    constexpr uint32 O_TRUNC  = 1u << 3;
+    constexpr uint32_t O_READ   = 1u << 0;
+    constexpr uint32_t O_WRITE  = 1u << 1;
+    constexpr uint32_t O_CREATE = 1u << 2;
+    constexpr uint32_t O_TRUNC  = 1u << 3;
 
-    bool is_user_range(uint64 addr, size_t len) {
+    bool is_user_range(uint64_t addr, size_t len) {
         if (len == 0) return true;
         if (addr == 0 || addr >= USER_ADDR_LIMIT) return false;
         if (addr + len < addr || addr + len > USER_ADDR_LIMIT) return false;
         return true;
     }
 
-    bool copy_user_path(uint64 uaddr, char* dst, size_t max_len) {
+    bool copy_user_path(uint64_t uaddr, char* dst, size_t max_len) {
         if (uaddr == 0 || uaddr >= USER_ADDR_LIMIT || max_len < 2) return false;
         const char* src = reinterpret_cast<const char*>(uaddr);
         for (size_t i = 0; i < max_len - 1; i++) {
@@ -32,7 +33,7 @@ namespace {
     }
 }
 
-extern "C" int64 sys_open(uint64 path_ptr, uint64 flags, uint64, uint64, uint64) {
+extern "C" int64_t sys_open(uint64_t path_ptr, uint64_t flags, uint64_t, uint64_t, uint64_t) {
     auto* proc = scheduler::current();
     if (!proc) return -1;
 
@@ -64,14 +65,14 @@ extern "C" int64 sys_open(uint64 path_ptr, uint64 flags, uint64, uint64, uint64)
 
     auto& f = proc->fds[fd];
     f.used = true;
-    f.flags = (uint32)flags;
+    f.flags = (uint32_t)flags;
     f.offset = 0;
     memcpy(f.path, path, sizeof(path));
 
     return fd;
 }
 
-extern "C" int64 sys_read(uint64 fd, uint64 buf_ptr, uint64 len, uint64, uint64) {
+extern "C" int64_t sys_read(uint64_t fd, uint64_t buf_ptr, uint64_t len, uint64_t, uint64_t) {
     auto* proc = scheduler::current();
     if (!proc || fd < 3 || fd >= scheduler::MAX_FDS) return -1;
 
@@ -88,7 +89,7 @@ extern "C" int64 sys_read(uint64 fd, uint64 buf_ptr, uint64 len, uint64, uint64)
     size_t to_read = (len < avail) ? (size_t)len : avail;
     size_t need = (size_t)f.offset + to_read;
 
-    uint8* tmp = (uint8*)kmalloc(need);
+    uint8_t* tmp = (uint8_t*)kmalloc(need);
     if (!tmp) return -1;
 
     size_t got = 0;
@@ -105,19 +106,19 @@ extern "C" int64 sys_read(uint64 fd, uint64 buf_ptr, uint64 len, uint64, uint64)
     kfree(tmp);
 
     f.offset += actual;
-    return (int64)actual;
+    return (int64_t)actual;
 }
 
-extern "C" int64 sys_write(uint64 fd, uint64 buf_ptr, uint64 len, uint64, uint64) {
+extern "C" int64_t sys_write(uint64_t fd, uint64_t buf_ptr, uint64_t len, uint64_t, uint64_t) {
     if (!is_user_range(buf_ptr, len)) return -1;
 
     // stdout / stderr -> COM1
     if (fd == 1 || fd == 2) {
         const char* str = reinterpret_cast<const char*>(buf_ptr);
-        for (uint64 i = 0; i < len; i++) {
+        for (uint64_t i = 0; i < len; i++) {
             kputc(str[i]);
         }
-        return (int64)len;
+        return (int64_t)len;
     }
 
     auto* proc = scheduler::current();
@@ -132,7 +133,7 @@ extern "C" int64 sys_write(uint64 fd, uint64 buf_ptr, uint64 len, uint64, uint64
     size_t end_pos  = (size_t)f.offset + (size_t)len;
     size_t new_size = (end_pos > old_size) ? end_pos : old_size;
 
-    uint8* tmp = (uint8*)kmalloc(new_size);
+    uint8_t* tmp = (uint8_t*)kmalloc(new_size);
     if (!tmp) return -1;
     memset(tmp, 0, new_size);
 
@@ -150,10 +151,10 @@ extern "C" int64 sys_write(uint64 fd, uint64 buf_ptr, uint64 len, uint64, uint64
     if (!ok) return -1;
 
     f.offset += len;
-    return (int64)len;
+    return (int64_t)len;
 }
 
-extern "C" int64 sys_close(uint64 fd, uint64, uint64, uint64, uint64) {
+extern "C" int64_t sys_close(uint64_t fd, uint64_t, uint64_t, uint64_t, uint64_t) {
     auto* proc = scheduler::current();
     if (!proc || fd < 3 || fd >= scheduler::MAX_FDS) return -1;
     if (!proc->fds[fd].used) return -1;
@@ -162,13 +163,13 @@ extern "C" int64 sys_close(uint64 fd, uint64, uint64, uint64, uint64) {
     return 0;
 }
 
-extern "C" int64 sys_mkdir(uint64 path_ptr, uint64, uint64, uint64, uint64) {
+extern "C" int64_t sys_mkdir(uint64_t path_ptr, uint64_t, uint64_t, uint64_t, uint64_t) {
     char path[256] = {};
     if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
     return vfs::mkdir(path) ? 0 : -1;
 }
 
-extern "C" int64 sys_readdir(uint64 path_ptr, uint64 out_ptr, uint64 max_entries, uint64, uint64) {
+extern "C" int64_t sys_readdir(uint64_t path_ptr, uint64_t out_ptr, uint64_t max_entries, uint64_t, uint64_t) {
     char path[256] = {};
     if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
     if (max_entries == 0) return 0;
@@ -187,16 +188,16 @@ extern "C" int64 sys_readdir(uint64 path_ptr, uint64 out_ptr, uint64 max_entries
     }
 
     kfree(kbuf);
-    return ok ? (int64)count : -1;
+    return ok ? (int64_t)count : -1;
 }
 
-extern "C" int64 sys_unlink(uint64 path_ptr, uint64, uint64, uint64, uint64) {
+extern "C" int64_t sys_unlink(uint64_t path_ptr, uint64_t, uint64_t, uint64_t, uint64_t) {
     char path[256] = {};
     if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
     return vfs::unlink(path) ? 0 : -1;
 }
 
-extern "C" int64 sys_statfs(uint64 path_ptr, uint64 out_ptr, uint64, uint64, uint64) {
+extern "C" int64_t sys_statfs(uint64_t path_ptr, uint64_t out_ptr, uint64_t, uint64_t, uint64_t) {
     char path[256] = {};
     if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
     if (!is_user_range(out_ptr, sizeof(vfs::FsStats))) return -1;

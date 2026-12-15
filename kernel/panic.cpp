@@ -3,7 +3,7 @@
 #include <kernel/gfx/graphics.hpp>
 
 namespace {
-    void fmt_hex(char* out, uint64 val, int digits) {
+    void fmt_hex(char* out, uint64_t val, int digits) {
         static constexpr char HEX[] = "0123456789ABCDEF";
         out[0] = '0';
         out[1] = 'x';
@@ -20,16 +20,16 @@ namespace {
         return dst;
     }
 
-    void draw_rsod(uint32 code, const char* detail, uint64 p1, uint64 p2, uint64 p3, uint64 p4) {
+    void draw_rsod(uint32_t code, const char* detail, uint64_t p1, uint64_t p2, uint64_t p3, uint64_t p4) {
         if (!gfx::ready()) return;
 
         const gfx::Color RED = gfx::Color::hex(0x8B0000);
         const gfx::Color WHITE = gfx::Color::hex(0xFFFFFF);
         gfx::clear(RED);
 
-        int32 x = 40;
-        int32 y = 40;
-        constexpr int32 LH = 20;
+        int32_t x = 40;
+        int32_t y = 40;
+        constexpr int32_t LH = 20;
 
         auto line = [&](const char* text) {
             if (text && text[0]) gfx::draw_text(x, y, text, WHITE);
@@ -82,7 +82,7 @@ namespace {
     }
 }
 
-[[noreturn]] void panic_stop(uint32 code, const char* detail, uint64 p1, uint64 p2, uint64 p3, uint64 p4) {
+[[noreturn]] void panic_stop(uint32_t code, const char* detail, uint64_t p1, uint64_t p2, uint64_t p3, uint64_t p4) {
     asm volatile("cli");
 
     kprintf("=== COMPUTIOS STOP: 0x%x (%s) ===\n", code, stop::name(code));

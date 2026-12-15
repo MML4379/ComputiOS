@@ -1,10 +1,11 @@
-#include <libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 #include <obmgr/object.hpp>
 #include <obmgr/namespace.hpp>
 #include <proc/scheduler.hpp>
 
 namespace {
-    constexpr uint64 USER_ADDR_LIMIT = 0x0000800000000000ULL;
+    constexpr uint64_t USER_ADDR_LIMIT = 0x0000800000000000ULL;
 
     struct ObDirEntry {
         char name[64];
@@ -24,13 +25,13 @@ namespace {
         uint32_t handle_count;
     };
 
-    bool is_user_range(uint64 addr, size_t len) {
+    bool is_user_range(uint64_t addr, size_t len) {
         if (addr == 0 || addr >= USER_ADDR_LIMIT) return false;
         if (len > USER_ADDR_LIMIT - addr) return false;
         return true;
     }
 
-    bool copy_user_str(char* dst, size_t dst_cap, uint64 user_ptr) {
+    bool copy_user_str(char* dst, size_t dst_cap, uint64_t user_ptr) {
         if (!dst || dst_cap == 0 || !is_user_range(user_ptr, 1)) return false;
         const char* src = reinterpret_cast<const char*>(user_ptr);
         for (size_t i = 0; i < dst_cap; i++) {
@@ -56,7 +57,7 @@ namespace {
     }
 }
 
-extern "C" int64 sys_ob_open(uint64 path_ptr, uint64 rights, uint64, uint64, uint64) {
+extern "C" int64_t sys_ob_open(uint64_t path_ptr, uint64_t rights, uint64_t, uint64_t, uint64_t) {
     char kpath[256];
     if (!copy_user_str(kpath, sizeof(kpath), path_ptr)) return -1;
 
@@ -72,16 +73,16 @@ extern "C" int64 sys_ob_open(uint64 path_ptr, uint64 rights, uint64, uint64, uin
     // Drop the lookup reference; the handle table now owns its own reference
     obmgr::ob_deref(obj);
 
-    return (h == obmgr::INVALID_HANDLE) ? -1 : static_cast<int64>(h);
+    return (h == obmgr::INVALID_HANDLE) ? -1 : static_cast<int64_t>(h);
 }
 
-extern "C" int64 sys_ob_close(uint64 handle, uint64, uint64, uint64, uint64) {
+extern "C" int64_t sys_ob_close(uint64_t handle, uint64_t, uint64_t, uint64_t, uint64_t) {
     scheduler::Process* proc = scheduler::current();
     if (!proc) return -1;
     return proc->handles.close(static_cast<obmgr::Handle>(handle)) ? 0 : -1;
 }
 
-extern "C" int64 sys_ob_read(uint64 handle, uint64 buf_ptr, uint64 len, uint64 offset, uint64) {
+extern "C" int64_t sys_ob_read(uint64_t handle, uint64_t buf_ptr, uint64_t len, uint64_t offset, uint64_t) {
     scheduler::Process* proc = scheduler::current();
     if (!proc) return -1;
     if (len > 0 && !is_user_range(buf_ptr, static_cast<size_t>(len))) return -1;
@@ -92,7 +93,7 @@ extern "C" int64 sys_ob_read(uint64 handle, uint64 buf_ptr, uint64 len, uint64 o
     );
     if (!obj) return -1;
 
-    int64 ret = -1;
+    int64_t ret = -1;
     if (obj->type && obj->type->on_read) {
         ret = obj->type->on_read(obj, reinterpret_cast<void*>(buf_ptr), static_cast<size_t>(len), offset);
     }
@@ -101,7 +102,7 @@ extern "C" int64 sys_ob_read(uint64 handle, uint64 buf_ptr, uint64 len, uint64 o
     return ret;
 }
 
-extern "C" int64 sys_ob_write(uint64 handle, uint64 buf_ptr, uint64 len, uint64 offset, uint64) {
+extern "C" int64_t sys_ob_write(uint64_t handle, uint64_t buf_ptr, uint64_t len, uint64_t offset, uint64_t) {
     scheduler::Process* proc = scheduler::current();
     if (!proc) return -1;
     if (len > 0 && !is_user_range(buf_ptr, static_cast<size_t>(len))) return -1;
@@ -112,7 +113,7 @@ extern "C" int64 sys_ob_write(uint64 handle, uint64 buf_ptr, uint64 len, uint64 
     );
     if (!obj) return -1;
 
-    int64 ret = -1;
+    int64_t ret = -1;
     if (obj->type && obj->type->on_write) {
         ret = obj->type->on_write(obj, reinterpret_cast<const void*>(buf_ptr), static_cast<size_t>(len), offset);
     }
@@ -121,7 +122,7 @@ extern "C" int64 sys_ob_write(uint64 handle, uint64 buf_ptr, uint64 len, uint64 
     return ret;
 }
 
-extern "C" int64 sys_ob_ioctl(uint64 handle, uint64 req, uint64 arg, uint64, uint64) {
+extern "C" int64_t sys_ob_ioctl(uint64_t handle, uint64_t req, uint64_t arg, uint64_t, uint64_t) {
     scheduler::Process* proc = scheduler::current();
     if (!proc) return -1;
 
@@ -131,7 +132,7 @@ extern "C" int64 sys_ob_ioctl(uint64 handle, uint64 req, uint64 arg, uint64, uin
     );
     if (!obj) return -1;
 
-    int64 ret = -1;
+    int64_t ret = -1;
     if (obj->type && obj->type->on_ioctl) {
         ret = obj->type->on_ioctl(obj, req, arg);
     }
@@ -140,7 +141,7 @@ extern "C" int64 sys_ob_ioctl(uint64 handle, uint64 req, uint64 arg, uint64, uin
     return ret;
 }
 
-extern "C" int64 sys_ob_list(uint64 handle, uint64 out_ptr, uint64 max_entries, uint64, uint64) {
+extern "C" int64_t sys_ob_list(uint64_t handle, uint64_t out_ptr, uint64_t max_entries, uint64_t, uint64_t) {
     scheduler::Process* proc = scheduler::current();
     if (!proc || max_entries == 0) return -1;
     if (max_entries > 256) max_entries = 256;
@@ -156,7 +157,7 @@ extern "C" int64 sys_ob_list(uint64 handle, uint64 out_ptr, uint64 max_entries, 
     if (!dir) return -1;
 
     auto* out = reinterpret_cast<ObDirEntry*>(out_ptr);
-    uint64 count = 0;
+    uint64_t count = 0;
     for (obmgr::DirEntry* cur = dir->head; cur && count < max_entries; cur = cur->next) {
         if (!cur->obj) continue;
         ObDirEntry& dst = out[count];
@@ -169,10 +170,10 @@ extern "C" int64 sys_ob_list(uint64 handle, uint64 out_ptr, uint64 max_entries, 
     }
 
     obmgr::ob_deref(dir);
-    return static_cast<int64>(count);
+    return static_cast<int64_t>(count);
 }
 
-extern "C" int64 sys_ob_stat(uint64 handle, uint64 out_ptr, uint64, uint64, uint64) {
+extern "C" int64_t sys_ob_stat(uint64_t handle, uint64_t out_ptr, uint64_t, uint64_t, uint64_t) {
     scheduler::Process* proc = scheduler::current();
     if (!proc || !is_user_range(out_ptr, sizeof(ObInfo))) return -1;
 

@@ -1,4 +1,5 @@
 #pragma once
-#include <kernel/libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 
 void gdt_init();

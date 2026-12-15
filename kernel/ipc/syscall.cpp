@@ -1,48 +1,49 @@
 #include "syscall.hpp"
-#include <libk/types.hpp>
+#include <stdint.h>
+#include <stddef.h>
 
-extern "C" int64 sys_write(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_exit(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_open(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_read(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_close(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_spawn(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_wait(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_mkdir(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_readdir(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_unlink(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_mmap(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_munmap(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_fb_info(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_fb_map(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_input_poll(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_get_time(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_power(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_shm_create(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_shm_map(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ipc_send(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ipc_recv(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_getpid(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_yield(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_sysinfo(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_pci_find(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_pci_cfg(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_port_io(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_map_mmio(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_alloc_dma(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_irq_ctl(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_service_reg(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_service_find(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_statfs(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_set_time(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_fb_set_mode(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ob_open(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ob_close(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ob_read(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ob_write(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ob_ioctl(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ob_list(uint64, uint64, uint64, uint64, uint64);
-extern "C" int64 sys_ob_stat(uint64, uint64, uint64, uint64, uint64);
+extern "C" int64_t sys_write(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_exit(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_open(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_read(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_close(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_spawn(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_wait(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_mkdir(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_readdir(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_unlink(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_mmap(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_munmap(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_fb_info(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_fb_map(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_input_poll(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_get_time(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_power(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_shm_create(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_shm_map(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ipc_send(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ipc_recv(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_getpid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_yield(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_sysinfo(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_pci_find(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_pci_cfg(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_port_io(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_map_mmio(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_alloc_dma(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_irq_ctl(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_service_reg(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_service_find(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_statfs(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_set_time(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_fb_set_mode(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ob_open(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ob_close(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ob_read(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ob_write(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ob_ioctl(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ob_list(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ob_stat(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -90,7 +91,7 @@ static syscall_fn table[SYS_MAX] = {
     sys_ob_stat
 };
 
-extern "C" int64 syscall_dispatch(uint64 num, uint64 a, uint64 b, uint64 c, uint64 d, uint64 e) {
+extern "C" int64_t syscall_dispatch(uint64_t num, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
     if (num >= SYS_MAX || !table[num]) return -1;
 
     return table[num](a, b, c, d, e);

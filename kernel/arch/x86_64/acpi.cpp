@@ -4,54 +4,54 @@
 namespace {
     struct RsdpV1 {
         char sig[8];
-        uint8 checksum;
+        uint8_t checksum;
         char oem_id[6];
-        uint8 revision;
-        uint32 rsdt_addr;
+        uint8_t revision;
+        uint32_t rsdt_addr;
     } __attribute__((packed));
 
     struct RsdpV2 {
         RsdpV1 v1;
-        uint32 length;
-        uint64 xsdt_addr;
-        uint8 ext_checksum;
-        uint8 reserved[3];
+        uint32_t length;
+        uint64_t xsdt_addr;
+        uint8_t ext_checksum;
+        uint8_t reserved[3];
     } __attribute__((packed));
 
     struct SdtHeader {
         char sig[4];
-        uint32 length;
-        uint8 revision;
-        uint8 checksum;
+        uint32_t length;
+        uint8_t revision;
+        uint8_t checksum;
         char oem_id[6];
         char oem_table_id[8];
-        uint32 oem_rev;
-        uint32 creator_id;
-        uint32 creator_rev;
+        uint32_t oem_rev;
+        uint32_t creator_id;
+        uint32_t creator_rev;
     } __attribute__((packed));
 
     struct MadtHeader {
         SdtHeader hdr;
-        uint32 lapic_addr;
-        uint32 flags;
+        uint32_t lapic_addr;
+        uint32_t flags;
     } __attribute__((packed));
 
     acpi::MadtInfo g_madt{};
 
-    bool checksum_ok(const void* ptr, uint64 len) {
-        const auto* b = reinterpret_cast<const uint8*>(ptr);
-        uint8 sum = 0;
-        for (uint64 i = 0; i < len; i++) sum = (uint8)(sum + b[i]);
+    bool checksum_ok(const void* ptr, uint64_t len) {
+        const auto* b = reinterpret_cast<const uint8_t*>(ptr);
+        uint8_t sum = 0;
+        for (uint64_t i = 0; i < len; i++) sum = (uint8_t)(sum + b[i]);
         return sum == 0;
     }
 
-    bool sig_eq(const char* a, const char* b, uint64 n) {
-        for (uint64 i = 0; i < n; i++) if (a[i] != b[i]) return false;
+    bool sig_eq(const char* a, const char* b, uint64_t n) {
+        for (uint64_t i = 0; i < n; i++) if (a[i] != b[i]) return false;
         return true;
     }
 
-    const RsdpV2* scan_rsdp_range(uint64 start, uint64 end) {
-        for (uint64 addr = start; addr < end; addr += 16) {
+    const RsdpV2* scan_rsdp_range(uint64_t start, uint64_t end) {
+        for (uint64_t addr = start; addr < end; addr += 16) {
             const auto* r = reinterpret_cast<const RsdpV2*>(addr);
             if (!sig_eq(r->v1.sig, "RSD PTR ", 8)) continue;
             if (!checksum_ok(&r->v1, sizeof(RsdpV1))) continue;
@@ -62,8 +62,8 @@ namespace {
     }
 
     const RsdpV2* find_rsdp() {
-        uint16 ebda_seg = *reinterpret_cast<const uint16*>(0x040EULL);
-        uint64 ebda_base = (uint64)ebda_seg << 4;
+        uint16_t ebda_seg = *reinterpret_cast<const uint16_t*>(0x040EULL);
+        uint64_t ebda_base = (uint64_t)ebda_seg << 4;
         if (ebda_base >= 0x80000 && ebda_base < 0xA0000) {
             if (auto* r = scan_rsdp_range(ebda_base, ebda_base + 1024)) return r;
         }
@@ -72,18 +72,18 @@ namespace {
 
     const SdtHeader* find_table(const RsdpV2* rsdp, const char* sig) {
         bool use_xsdt = (rsdp->v1.revision >= 2 && rsdp->xsdt_addr != 0);
-        uint64 root_phys = use_xsdt ? rsdp->xsdt_addr : (uint64)rsdp->v1.rsdt_addr;
+        uint64_t root_phys = use_xsdt ? rsdp->xsdt_addr : (uint64_t)rsdp->v1.rsdt_addr;
         const auto* root = reinterpret_cast<const SdtHeader*>(root_phys);
         if (!root || !checksum_ok(root, root->length)) return nullptr;
 
-        uint64 entry_size = use_xsdt ? 8 : 4;
-        uint64 count = (root->length - sizeof(SdtHeader)) / entry_size;
-        const uint8* entries = reinterpret_cast<const uint8*>(root) + sizeof(SdtHeader);
+        uint64_t entry_size = use_xsdt ? 8 : 4;
+        uint64_t count = (root->length - sizeof(SdtHeader)) / entry_size;
+        const uint8_t* entries = reinterpret_cast<const uint8_t*>(root) + sizeof(SdtHeader);
 
-        for (uint64 i = 0; i < count; i++) {
-            uint64 phys = use_xsdt
-                ? *reinterpret_cast<const uint64*>(entries + i * 8)
-                : *reinterpret_cast<const uint32*>(entries + i * 4);
+        for (uint64_t i = 0; i < count; i++) {
+            uint64_t phys = use_xsdt
+                ? *reinterpret_cast<const uint64_t*>(entries + i * 8)
+                : *reinterpret_cast<const uint32_t*>(entries + i * 4);
             const auto* tbl = reinterpret_cast<const SdtHeader*>(phys);
             if (tbl && sig_eq(tbl->sig, sig, 4) && checksum_ok(tbl, tbl->length)) {
                 return tbl;
@@ -114,29 +114,29 @@ namespace acpi {
         g_madt.found = true;
         g_madt.lapic_phys = madt_hdr->lapic_addr;
 
-        const uint8* ptr = reinterpret_cast<const uint8*>(madt_hdr) + sizeof(MadtHeader);
-        const uint8* end = reinterpret_cast<const uint8*>(madt_hdr) + madt_hdr->hdr.length;
+        const uint8_t* ptr = reinterpret_cast<const uint8_t*>(madt_hdr) + sizeof(MadtHeader);
+        const uint8_t* end = reinterpret_cast<const uint8_t*>(madt_hdr) + madt_hdr->hdr.length;
 
         while (ptr + 2 <= end) {
-            uint8 type = ptr[0];
-            uint8 len  = ptr[1];
+            uint8_t type = ptr[0];
+            uint8_t len  = ptr[1];
             if (len < 2 || ptr + len > end) break;
 
             if (type == 1 && len >= 12) {
                 // I/O APIC
-                g_madt.ioapic_phys = *reinterpret_cast<const uint32*>(ptr + 4);
-                g_madt.ioapic_gsi_base = *reinterpret_cast<const uint32*>(ptr + 8);
+                g_madt.ioapic_phys = *reinterpret_cast<const uint32_t*>(ptr + 4);
+                g_madt.ioapic_gsi_base = *reinterpret_cast<const uint32_t*>(ptr + 8);
             } else if (type == 2 && len >= 10) {
                 // Interrupt Source Override
-                uint8  src = ptr[3];
-                uint32 gsi = *reinterpret_cast<const uint32*>(ptr + 4);
-                uint16 flags = *reinterpret_cast<const uint16*>(ptr + 8);
+                uint8_t  src = ptr[3];
+                uint32_t gsi = *reinterpret_cast<const uint32_t*>(ptr + 4);
+                uint16_t flags = *reinterpret_cast<const uint16_t*>(ptr + 8);
                 if (src < 16) {
                     g_madt.iso[src] = { true, gsi, flags };
                 }
             } else if (type == 5 && len >= 12) {
                 // 64-bit Local APIC Address Override
-                g_madt.lapic_phys = *reinterpret_cast<const uint64*>(ptr + 4);
+                g_madt.lapic_phys = *reinterpret_cast<const uint64_t*>(ptr + 4);
             }
 
             ptr += len;

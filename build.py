@@ -3,6 +3,7 @@ import argparse
 import math
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -42,6 +43,7 @@ def detect_llvm_bin() -> str:
             pass
     return ""
 
+
 def resolve_tool(env_var: str, default_name: str, llvm_bin: str = "") -> str:
     explicit = os.environ.get(env_var)
     if explicit:
@@ -59,13 +61,38 @@ def resolve_tool(env_var: str, default_name: str, llvm_bin: str = "") -> str:
 
     return candidate
 
+
 def run(cmd: list[str]) -> None:
     res = subprocess.run(cmd)
     if res.returncode != 0:
         raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(cmd)}")
 
 
-def needs_rebuild(src: Path, dst: Path, extra_deps: list[Path] | None = None) -> bool:
+def parse_depfile(dep_path: Path) -> list[Path] | None:
+    if not dep_path.exists():
+        return None
+    text = dep_path.read_text(encoding="utf-8", errors="replace")
+    # Join Makefile line continuations ("\" + newline)
+    text = re.sub(r"\\\r?\n", " ", text)
+    # Strip the target prefix up to the first ":" followed by whitespace (ignores "D:\")
+    match = re.search(r":(?:\s|$)", text)
+    if not match:
+        return None
+    deps_str = text[match.end():]
+    # Split on unescaped whitespace while keeping "\ " inside paths
+    tokens = re.findall(r"(?:\\.|[^\s])+", deps_str)
+    return [
+        Path(tok.replace("\\ ", " ").replace("\\#", "#").replace("$$", "$"))
+        for tok in tokens
+    ]
+
+
+def needs_rebuild(
+    src: Path,
+    dst: Path,
+    extra_deps: list[Path] | None = None,
+    depfile: Path | None = None,
+) -> bool:
     if not dst.exists():
         return True
     dst_mtime = dst.stat().st_mtime
@@ -74,7 +101,24 @@ def needs_rebuild(src: Path, dst: Path, extra_deps: list[Path] | None = None) ->
     for dep in extra_deps or []:
         if dep.exists() and dep.stat().st_mtime > dst_mtime:
             return True
+    if depfile is not None:
+        deps = parse_depfile(depfile)
+        if deps is None:
+            return True
+        for dep in deps:
+            if not dep.exists() or dep.stat().st_mtime > dst_mtime:
+                return True
     return False
+
+
+def compile_cxx(clangxx: str, flags: list[str], src: Path, obj: Path) -> None:
+    dep = obj.with_suffix(obj.suffix + ".d")
+    if needs_rebuild(src, obj, depfile=dep):
+        run([
+            clangxx, *flags,
+            "-MMD", "-MF", str(dep),
+            "-c", str(src), "-o", str(obj),
+        ])
 
 
 def write_cpfs_volume(
@@ -271,7 +315,7 @@ def build_all() -> Path:
         "-Wall",
         "-Wextra",
         f"-I{ROOT}",
-        f"-I{ROOT / "common"}"
+        f"-I{ROOT / 'common'}",
         "-fno-builtin",
     ]
 
@@ -279,8 +323,7 @@ def build_all() -> Path:
         run([nasm, "-f", "bin", str(BOOT_DIR / "stage1.asm"), "-o", str(stage1_bin)])
     if needs_rebuild(BOOT_DIR / "cposload_entry.asm", cposload_entry_o):
         run([nasm, "-f", "elf32", str(BOOT_DIR / "cposload_entry.asm"), "-o", str(cposload_entry_o)])
-    if needs_rebuild(BOOT_DIR / "cposload.cpp", cposload_o):
-        run([clangxx, *boot_cflags, "-c", str(BOOT_DIR / "cposload.cpp"), "-o", str(cposload_o)])
+    compile_cxx(clangxx, boot_cflags, BOOT_DIR / "cposload.cpp", cposload_o)
     if needs_rebuild(cposload_o, stage2_elf, [cposload_entry_o, BOOT_DIR / "cposload.ld"]):
         run([
             lld, "-m", "elf_i386", "-nostdlib", "--no-pie",
@@ -309,7 +352,7 @@ def build_all() -> Path:
         "-Wextra",
         f"-I{ROOT}",
         f"-I{KERNEL_DIR}",
-        f"-I{ROOT / "common"}"
+        f"-I{ROOT / 'common'}",
     ]
 
     kernel_objs: list[Path] = []
@@ -325,8 +368,7 @@ def build_all() -> Path:
         rel = cpp_src.relative_to(KERNEL_DIR)
         obj = OBJ_DIR / f"{rel}.o"
         obj.parent.mkdir(parents=True, exist_ok=True)
-        if needs_rebuild(cpp_src, obj):
-            run([clangxx, *kernel_cxxflags, "-c", str(cpp_src), "-o", str(obj)])
+        compile_cxx(clangxx, kernel_cxxflags, cpp_src, obj)
         kernel_objs.append(obj)
 
     kernel_elf = BUILD_DIR / "kernel.elf"
@@ -355,15 +397,14 @@ def build_all() -> Path:
         "-Wall",
         "-Wextra",
         f"-I{SDK_DIR}",
-        f"-I{ROOT / "common"}"
+        f"-I{ROOT / 'common'}",
     ]
     user_ld = BASE_DIR / "user.ld"
 
     lib_objs: list[Path] = []
     for lib_src in sorted((BASE_DIR / "lib").glob("*.cpp")):
         obj = USER_BUILD / f"lib_{lib_src.stem}.o"
-        if needs_rebuild(lib_src, obj):
-            run([clangxx, *user_cxxflags, "-c", str(lib_src), "-o", str(obj)])
+        compile_cxx(clangxx, user_cxxflags, lib_src, obj)
         lib_objs.append(obj)
 
     elf_deps = [*lib_objs, user_ld]
@@ -372,8 +413,7 @@ def build_all() -> Path:
         name = app_main.parent.name
         obj = USER_BUILD / f"app_{name}.o"
         elf = USER_BUILD / f"{name}.elf"
-        if needs_rebuild(app_main, obj):
-            run([clangxx, *user_cxxflags, "-c", str(app_main), "-o", str(obj)])
+        compile_cxx(clangxx, user_cxxflags, app_main, obj)
         if needs_rebuild(obj, elf, elf_deps):
             run([lld, "-T", str(user_ld), "-o", str(elf), *[str(o) for o in lib_objs], str(obj)])
         app_elfs[name] = elf
@@ -383,8 +423,7 @@ def build_all() -> Path:
         name = drv_main.parent.name
         obj = USER_BUILD / f"drv_{name}.o"
         elf = USER_BUILD / f"{name}.elf"
-        if needs_rebuild(drv_main, obj):
-            run([clangxx, *user_cxxflags, "-c", str(drv_main), "-o", str(obj)])
+        compile_cxx(clangxx, user_cxxflags, drv_main, obj)
         if needs_rebuild(obj, elf, elf_deps):
             run([lld, "-T", str(user_ld), "-o", str(elf), *[str(o) for o in lib_objs], str(obj)])
         drv_elfs[name] = elf

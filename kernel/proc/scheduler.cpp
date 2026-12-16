@@ -1,12 +1,13 @@
 #include "scheduler.hpp"
-#include <kernel/arch/x86_64/tss.hpp>
-#include <kernel/mm/vmm.hpp>
-#include <kernel/mm/memory_manager.hpp>
-#include <kernel/mm/heap.hpp>
-#include <kernel/libk/memory.hpp>
-#include <kernel/libk/kprint.hpp>
-#include <kernel/ipc/sys_ipc.hpp>
-#include <kernel/obmgr/process.hpp>
+#include <arch/x86_64/tss.hpp>
+#include <mm/vmm.hpp>
+#include <mm/memory_manager.hpp>
+#include <mm/heap.hpp>
+#include <libk/memory.hpp>
+#include <libk/kprint.hpp>
+#include <ipc/sys_ipc.hpp>
+#include <obmgr/process.hpp>
+#include <ipc/sys_udm.hpp>
 
 extern "C" uint64_t g_current_kstack = 0;
 extern "C" uint8_t kernel_stack_top[];
@@ -229,6 +230,9 @@ namespace scheduler {
     static void cleanup_process(Process& p) {
         p.handles.close_all();
         obmgr::ob_unregister_process(p.pid);
+        if (p.caps & CAP_DRIVER) {
+            udm::on_process_exit(p.pid);
+        }
         ipc::on_process_exit(p.pid);
         if (p.cr3) {
             vmm::destroy_address_space(p.cr3);

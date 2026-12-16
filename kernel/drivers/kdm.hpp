@@ -47,13 +47,14 @@ namespace kdm {
     struct Driver;
 
     struct Device {
-        BusType       bus;
-        DeviceState   state;
-        const char*   name;
-        void*         driver_data;
+        BusType bus;
+        DeviceState state;
+        const char* name;
+        void* driver_data;
         const Driver* bound_driver;
-        bool          bound;
-        uint32_t        probe_attempts;
+        bool bound;
+        uint32_t probe_attempts;
+        uint32_t udm_pid;
 
         union {
             PciInfo pci;
@@ -92,7 +93,7 @@ namespace kdm {
 
         // Preferred: declarative rule table (automatically ranked)
         const MatchRule* rules;
-        size_t           rule_count;
+        size_t rule_count;
 
         // Legacy fallback: custom boolean matcher (scored as generic tier 100)
         MatchFn match;
@@ -141,6 +142,8 @@ namespace kdm {
     int32_t kdm_score_rule(const MatchRule& rule, const Device& dev);
     int32_t kdm_score_driver(const Driver& drv, const Device& dev);
     void kdm_bind_all();
+    void kdm_bind_udm_drivers(const char* dir_path = "1:/cpos/system/drivers");
+    void kdm_on_udm_exit(uint32_t pid);
 
     // Dev nodes (published by drivers -> automatically registered into obmgr \Devices)
     bool kdm_publish_devnode(const DevNode& node);

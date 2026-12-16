@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <cpos/syscall.hpp>
 #include <cpos/audio.hpp>
+#include <cpos_driver_abi.hpp>
 
 namespace {
     // Syscall numbers from kernel table[]
@@ -65,6 +66,13 @@ namespace {
     uint64_t g_bdl_phys = 0;
     int16_t* g_pcm_va[NUM_DMA_BUFS] = {};
     uint64_t g_pcm_phys[NUM_DMA_BUFS] = {};
+
+    static const CposUdmHeader g_udm_meta CPOS_UDM_SECTION = {
+        CPOS_UDM_MAGIC, CPOS_UDM_ABI_VERSION, 2, "ac97", {
+            cpos_udm_pci_vid_did(0x8086, 0x2415, 10), // t2 - Intel 82801AA (QEMU)
+            cpos_udm_pci_class(0x04, 0x01, CPOS_PCI_ANY_CLASS, 0), // t4 - Generic AC97 audio
+        }
+    };
 
     void log(const char* s) {
         uint64_t len = 0;

@@ -5,6 +5,8 @@
 #include <mm/vmm.hpp>
 #include <libk/memory.hpp>
 #include <libk/kprint.hpp>
+#include <drivers/kdm.hpp>
+#include <ipc/sys_ipc.hpp>
 
 // Implemented in sys_ipc.cpp (see Step 4 below)
 extern "C" void ipc_kernel_send(uint32_t dst_pid, uint32_t type, uint64_t a0);
@@ -81,6 +83,31 @@ namespace udm {
         // Mask line until Ring 3 driver clears hardware status & calls sys_irq_ctl(irq, 1)
         route_udm_irq(irq, true);
         ipc_kernel_send(pid, MSG_IRQ, irq);
+    }
+
+    void on_process_exit(uint32_t pid) {
+        if (pid == 0) return;
+
+        // 1. Mask and release all IRQs routed to this driver
+        for (int irq = 0; irq < MAX_IRQ_LINES; irq++) {
+            if (g_irq_owner[irq] == pid) {
+                route_udm_irq((uint8_t)irq, true);
+                g_irq_owner[irq] = 0;
+                kprintf("UDM: released IRQ %d from PID %u\n", irq, pid);
+            }
+        }
+
+        // 2. Unregister any named services and remove them from \Ports
+        for (int i = 0; i < MAX_SERVICES; i++) {
+            if (g_services[i].used && g_services[i].pid == pid) {
+                kprintf("UDM: unregistered service '%s' (PID %u)\n", g_services[i].name, pid);
+                ipc::unregister_port(g_services[i].name);
+                g_services[i] = {};
+            }
+        }
+
+        // 3. Scrub hardware and unbind KDM device entries
+        kdm::kdm_on_udm_exit(pid);
     }
 }
 
@@ -246,16 +273,18 @@ extern "C" int64_t sys_service_reg(uint64_t name_ptr, uint64_t, uint64_t, uint64
     for (int i = 0; i < MAX_SERVICES; i++) {
         if (g_services[i].used && str_eq(g_services[i].name, name)) {
             g_services[i].pid = p->pid;
+            ipc::register_port(g_services[i].name, p->pid);
             return 0;
         }
     }
     for (int i = 0; i < MAX_SERVICES; i++) {
         if (!g_services[i].used) {
             g_services[i].used = true;
-            g_services[i].pid  = p->pid;
+            g_services[i].pid = p->pid;
             int j = 0;
             for (; j < 31 && name[j]; j++) g_services[i].name[j] = name[j];
             g_services[i].name[j] = '\0';
+            ipc::register_port(g_services[i].name, p->pid);
             kprintf("UDM: service '%s' registered (PID %d)\n", g_services[i].name, p->pid);
             return 0;
         }

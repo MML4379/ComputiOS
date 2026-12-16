@@ -160,7 +160,7 @@ extern "C" void kernel_main() {
     }
     gfx::register_device();
 
-    elf::spawn("1:/cpos/system/drivers/ac97.elf");
+    kdm::kdm_bind_udm_drivers();
     elf::spawn("1:/cpos/system/login.elf");
 
     // 9. Interrupts on

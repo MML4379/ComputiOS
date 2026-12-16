@@ -218,6 +218,17 @@ namespace ipc {
             }
         }
     }
+
+    void register_port(const char* name, uint32_t owner_pid) {
+        if (!name || !name[0]) return;
+        remove_port_ob(name);
+        publish_port_ob(name, owner_pid);
+    }
+
+    void unregister_port(const char* name) {
+        if (!name || !name[0]) return;
+        remove_port_ob(name);
+    }
 }
 
 extern "C" int64_t sys_shm_create(uint64_t size, uint64_t, uint64_t, uint64_t, uint64_t) {

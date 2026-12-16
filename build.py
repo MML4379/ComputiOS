@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -282,6 +283,189 @@ def write_cpfs_volume(
     f.write(sb)
 
 
+def build_vhd_footer(disk_bytes: int) -> bytes:
+    total_sectors = disk_bytes // 512
+    if total_sectors > 65535 * 16 * 255:
+        total_sectors = 65535 * 16 * 255
+    if total_sectors >= 65535 * 16 * 63:
+        spt = 255
+        heads = 16
+        cyl_times_heads = total_sectors // spt
+    else:
+        spt = 17
+        cyl_times_heads = total_sectors // spt
+        heads = (cyl_times_heads + 1023) // 1024
+        if heads < 4:
+            heads = 4
+        if cyl_times_heads >= heads * 1024 or heads > 16:
+            spt = 31
+            heads = 16
+            cyl_times_heads = total_sectors // spt
+        if cyl_times_heads >= heads * 1024:
+            spt = 63
+            heads = 16
+            cyl_times_heads = total_sectors // spt
+    cylinders = cyl_times_heads // heads
+
+    footer = bytearray(512)
+    struct.pack_into(
+        ">8sIIQI4sI4sQQHBBII16sB",
+        footer,
+        0,
+        b"conectix",
+        0x00000002,
+        0x00010000,
+        0xFFFFFFFFFFFFFFFF,
+        850000000,
+        b"cpos",
+        0x00010000,
+        b"Wi2k",
+        disk_bytes,
+        disk_bytes,
+        cylinders,
+        heads,
+        spt,
+        2,
+        0,
+        uuid.uuid4().bytes,
+        0,
+    )
+
+    checksum = (~sum(footer)) & 0xFFFFFFFF
+    struct.pack_into(">I", footer, 64, checksum)
+    return bytes(footer)
+
+
+def create_fat32_image(img_path: Path, size_mb: int = 36) -> None:
+    sector_size = 512
+    spc = 1
+    part_lba = 2048
+    reserved_sectors = 32
+    num_fats = 2
+    part_sectors = (size_mb * 1024 * 1024) // sector_size
+    total_disk_sectors = part_lba + part_sectors
+
+    fat_size = math.ceil((part_sectors - reserved_sectors + 2) / 130.0)
+    data_start = reserved_sectors + num_fats * fat_size
+    total_clusters = (part_sectors - data_start) // spc
+
+    welcome_bytes = b"Welcome to ComputiOS FAT32 (2:/).\nTry creating, editing, and deleting files here!\n"
+    welcome_clusters = max(1, math.ceil(len(welcome_bytes) / (spc * sector_size)))
+    free_clusters = total_clusters - 1 - welcome_clusters
+    next_free = 3 + welcome_clusters
+
+    mbr = bytearray(sector_size)
+    struct.pack_into("<I", mbr, 440, 0x43504F53)
+    struct.pack_into(
+        "<BBBBBBBBII",
+        mbr,
+        446,
+        0x00,
+        0xFE, 0xFF, 0xFF,
+        0x0C,
+        0xFE, 0xFF, 0xFF,
+        part_lba,
+        part_sectors,
+    )
+    mbr[510] = 0x55
+    mbr[511] = 0xAA
+
+    boot = bytearray(sector_size)
+    boot[0:3] = b"\xEB\x58\x90"
+    boot[3:11] = b"CPOSFAT "
+    struct.pack_into(
+        "<HBHBHHBHHHII",
+        boot,
+        11,
+        sector_size,
+        spc,
+        reserved_sectors,
+        num_fats,
+        0,
+        0,
+        0xF8,
+        0,
+        63,
+        255,
+        part_lba,
+        part_sectors,
+    )
+    struct.pack_into("<IHHIHH", boot, 36, fat_size, 0, 0, 2, 1, 6)
+    struct.pack_into("<BBBI11s8s", boot, 64, 0x80, 0, 0x29, 0x20261215, b"CPOSDATA   ", b"FAT32   ")
+    boot[510] = 0x55
+    boot[511] = 0xAA
+
+    fsinfo = bytearray(sector_size)
+    struct.pack_into("<I", fsinfo, 0, 0x41615252)
+    struct.pack_into("<III", fsinfo, 484, 0x61417272, free_clusters, next_free)
+    struct.pack_into("<I", fsinfo, 508, 0xAA550000)
+
+    fat = bytearray(fat_size * sector_size)
+    struct.pack_into("<III", fat, 0, 0x0FFFFFF8, 0x0FFFFFFF, 0x0FFFFFFF)
+    for i in range(welcome_clusters):
+        clus = 3 + i
+        nxt = (clus + 1) if (i + 1 < welcome_clusters) else 0x0FFFFFFF
+        struct.pack_into("<I", fat, clus * 4, nxt)
+
+    root_dir = bytearray(spc * sector_size)
+    # Entry 0: Volume label
+    root_dir[0:11] = b"CPOSDATA   "
+    root_dir[11] = 0x08
+
+    # Entry 1: LFN for "Welcome.txt"
+    sfn = b"WELCOME TXT"
+    chksum = 0
+    for b in sfn:
+        chksum = (((chksum & 1) << 7) + (chksum >> 1) + b) & 0xFF
+
+    lfn_name = "Welcome.txt"
+    chars = [ord(c) for c in lfn_name] + [0x0000]
+    while len(chars) < 13:
+        chars.append(0xFFFF)
+    lfn = bytearray(32)
+    lfn[0] = 0x41
+    struct.pack_into("<5H", lfn, 1, *chars[0:5])
+    lfn[11] = 0x0F
+    lfn[13] = chksum
+    struct.pack_into("<6H", lfn, 14, *chars[5:11])
+    struct.pack_into("<2H", lfn, 28, *chars[11:13])
+    root_dir[32:64] = lfn
+
+    # Entry 2: 8.3 entry for "Welcome.txt"
+    ent = bytearray(32)
+    ent[0:11] = sfn
+    ent[11] = 0x20
+    struct.pack_into("<H", ent, 20, 0)
+    struct.pack_into("<H", ent, 26, 3)
+    struct.pack_into("<I", ent, 28, len(welcome_bytes))
+    root_dir[64:96] = ent
+
+    disk_bytes = total_disk_sectors * sector_size
+    part_off = part_lba * sector_size
+
+    with open(img_path, "wb") as f:
+        f.truncate(disk_bytes + 512)
+        f.seek(0)
+        f.write(mbr)
+        f.seek(part_off + 0 * sector_size)
+        f.write(boot)
+        f.seek(part_off + 1 * sector_size)
+        f.write(fsinfo)
+        f.seek(part_off + 6 * sector_size)
+        f.write(boot)
+        f.seek(part_off + 7 * sector_size)
+        f.write(fsinfo)
+        for i in range(num_fats):
+            f.seek(part_off + (reserved_sectors + i * fat_size) * sector_size)
+            f.write(fat)
+        f.seek(part_off + data_start * sector_size)
+        f.write(root_dir)
+        f.seek(part_off + (data_start + spc) * sector_size)
+        f.write(welcome_bytes)
+        f.seek(disk_bytes)
+        f.write(build_vhd_footer(disk_bytes))
+
+
 def build_all() -> Path:
     llvm_bin = detect_llvm_bin()
     nasm = resolve_tool("NASM", "nasm")
@@ -476,6 +660,13 @@ def build_all() -> Path:
         )
 
     print(f"Built disk image: {img_path}")
+
+    # 5. Create persistent 36 MiB FAT32 VHD test disk if missing
+    fat_img = BUILD_DIR / "fat32.vhd"
+    if not fat_img.exists():
+        create_fat32_image(fat_img)
+        print(f"Created FAT32 VHD image: {fat_img}")
+
     return img_path
 
 
@@ -493,6 +684,8 @@ def run_qemu(img_path: Path) -> None:
         "-device", "ich9-ahci,id=ahci",
         "-drive", f"id=disk,file={img_path},format=raw,if=none",
         "-device", "ide-hd,drive=disk,bus=ahci.0",
+        "-drive", f"id=fatdisk,file={BUILD_DIR / 'fat32.vhd'},format=raw,if=none",
+        "-device", "ide-hd,drive=fatdisk,bus=ahci.1",
         "-rtc", "base=utc",
     ]
 

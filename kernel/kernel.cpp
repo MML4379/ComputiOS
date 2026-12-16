@@ -31,6 +31,7 @@
 #include <arch/x86_64/apic.hpp>
 #include <obmgr/object.hpp>
 #include <obmgr/namespace.hpp>
+#include <fs/fat32.hpp>
 
 #define FB_INFO_PHYS 0x0008F000
 
@@ -151,6 +152,9 @@ extern "C" void kernel_main() {
     vfs::init();
     if (!cpfs::mount(0, 2048, "1:/")) {
         kputs("CPOSKRNL: Failed to mount root volume '1:/'!");
+    }
+    if (!fat32::mount(1, 0, "2:/")) {
+        kputs("CPOSKRNL: No FAT32 volume found on disk 1");
     }
 
     // 8. Graphics & Window Manager

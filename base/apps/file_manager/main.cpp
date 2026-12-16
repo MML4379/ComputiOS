@@ -2,14 +2,14 @@
 #include <stdint.h>
 
 namespace {
-    constexpr int32_t WIN_W         = 640;
-    constexpr int32_t WIN_H         = 420;
-    constexpr int32_t TOOLBAR_H     = 40;
-    constexpr int32_t SIDEBAR_W     = 164;
-    constexpr int32_t STATUS_H      = 46;
-    constexpr int32_t ROW_H         = 28;
-    constexpr int32_t DRIVE_CARD_H  = 54;
-    constexpr int32_t MAX_ENTRIES   = 32;
+    constexpr int32_t WIN_W = 640;
+    constexpr int32_t WIN_H = 420;
+    constexpr int32_t TOOLBAR_H = 40;
+    constexpr int32_t SIDEBAR_W = 164;
+    constexpr int32_t STATUS_H = 46;
+    constexpr int32_t ROW_H = 28;
+    constexpr int32_t DRIVE_CARD_H = 54;
+    constexpr int32_t MAX_ENTRIES = 32;
 
     struct DriveEntry {
         const char* prefix;
@@ -22,8 +22,8 @@ namespace {
     };
 
     DriveEntry g_drives[] = {
-        { "1:", "1:/", "System (1:)", false, 0, 0, "Unmounted" },
-        { "0:", "0:/", "Boot (0:)",   false, 0, 0, "RAW / System" }
+        { "1:", "1:/", "ComputiOS", false, 0, 0, "Unmounted" },
+        { "2:", "2:/", "New Volume (2:/)",   false, 0, 0, "Unmounted" }
     };
     constexpr int DRIVE_COUNT = 2;
 

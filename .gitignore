@@ -24,6 +24,9 @@ compile_commands.json
 *.swo
 *~
 
+# Ports of applications
+ports/
+
 # OS metadata
 Thumbs.db
 Desktop.ini

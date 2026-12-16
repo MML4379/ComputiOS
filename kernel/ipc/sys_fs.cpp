@@ -208,3 +208,44 @@ extern "C" int64_t sys_statfs(uint64_t path_ptr, uint64_t out_ptr, uint64_t, uin
     memcpy(reinterpret_cast<void*>(out_ptr), &st, sizeof(vfs::FsStats));
     return 0;
 }
+
+extern "C" int64_t sys_lseek(uint64_t fd, uint64_t offset_u, uint64_t whence, uint64_t, uint64_t) {
+    auto* proc = scheduler::current();
+    if (!proc || fd < 3 || fd >= scheduler::MAX_FDS) return -1;
+
+    auto& f = proc->fds[fd];
+    if (!f.used) return -1;
+
+    int64_t off = static_cast<int64_t>(offset_u);
+    int64_t base = 0;
+
+    if (whence == 0) { // SEEK_SET
+        base = 0;
+    } else if (whence == 1) { // SEEK_CUR
+        base = static_cast<int64_t>(f.offset);
+    } else if (whence == 2) { // SEEK_END
+        vfs::FileInfo info{};
+        if (!vfs::stat(f.path, &info)) return -1;
+        base = static_cast<int64_t>(info.size);
+    } else {
+        return -1;
+    }
+
+    int64_t next = base + off;
+    if (next < 0) return -1;
+
+    f.offset = static_cast<uint64_t>(next);
+    return next;
+}
+
+extern "C" int64_t sys_stat(uint64_t path_ptr, uint64_t out_ptr, uint64_t, uint64_t, uint64_t) {
+    char path[256] = {};
+    if (!copy_user_path(path_ptr, path, sizeof(path))) return -1;
+    if (!is_user_range(out_ptr, sizeof(vfs::FileInfo))) return -1;
+
+    vfs::FileInfo info{};
+    if (!vfs::stat(path, &info)) return -1;
+
+    memcpy(reinterpret_cast<void*>(out_ptr), &info, sizeof(vfs::FileInfo));
+    return 0;
+}

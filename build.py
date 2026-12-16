@@ -472,6 +472,7 @@ def build_all() -> Path:
     clangxx = resolve_tool("CLANGXX", "clang++", llvm_bin)
     lld = resolve_tool("LLD", "ld.lld", llvm_bin)
     objcopy = resolve_tool("OBJCOPY", "llvm-objcopy", llvm_bin)
+    ar = resolve_tool("AR", "llvm-ar", llvm_bin)
 
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     OBJ_DIR.mkdir(parents=True, exist_ok=True)
@@ -567,7 +568,7 @@ def build_all() -> Path:
     if needs_rebuild(kernel_elf, kernel_bin):
         run([objcopy, "-O", "binary", str(kernel_elf), str(kernel_bin)])
 
-    # 3. Auto-discover userspace libraries, apps, and UDM drivers
+    # 3. Build userspace runtime (crt0.o + libc.a) and package standalone SDK
     user_cxxflags = [
         "--target=x86_64-unknown-none-elf",
         "-std=gnu++17",
@@ -585,13 +586,37 @@ def build_all() -> Path:
     ]
     user_ld = BASE_DIR / "user.ld"
 
+    sdk_out = BUILD_DIR / "sdk"
+    sdk_inc = sdk_out / "include"
+    sdk_lib = sdk_out / "lib"
+    sdk_inc.mkdir(parents=True, exist_ok=True)
+    sdk_lib.mkdir(parents=True, exist_ok=True)
+
+    crt0_src = BASE_DIR / "lib" / "crt0.cpp"
+    crt0_obj = sdk_lib / "crt0.o"
+    compile_cxx(clangxx, user_cxxflags, crt0_src, crt0_obj)
+
     lib_objs: list[Path] = []
     for lib_src in sorted((BASE_DIR / "lib").glob("*.cpp")):
+        if lib_src.name == "crt0.cpp":
+            continue
         obj = USER_BUILD / f"lib_{lib_src.stem}.o"
         compile_cxx(clangxx, user_cxxflags, lib_src, obj)
         lib_objs.append(obj)
 
-    elf_deps = [*lib_objs, user_ld]
+    libc_a = sdk_lib / "libc.a"
+    if any(needs_rebuild(o, libc_a) for o in lib_objs):
+        if libc_a.exists():
+            libc_a.unlink()
+        run([ar, "rcs", str(libc_a), *[str(o) for o in lib_objs]])
+        print(f"Packaged SDK archive: {libc_a}")
+
+    shutil.copy2(user_ld, sdk_lib / "user.ld")
+    shutil.copytree(SDK_DIR, sdk_inc, dirs_exist_ok=True)
+    if (ROOT / "common").exists():
+        shutil.copytree(ROOT / "common", sdk_inc, dirs_exist_ok=True)
+
+    elf_deps = [crt0_obj, libc_a, user_ld]
     app_elfs: dict[str, Path] = {}
     for app_main in sorted((BASE_DIR / "apps").glob("*/main.cpp")):
         name = app_main.parent.name
@@ -599,7 +624,7 @@ def build_all() -> Path:
         elf = USER_BUILD / f"{name}.elf"
         compile_cxx(clangxx, user_cxxflags, app_main, obj)
         if needs_rebuild(obj, elf, elf_deps):
-            run([lld, "-T", str(user_ld), "-o", str(elf), *[str(o) for o in lib_objs], str(obj)])
+            run([lld, "-T", str(user_ld), "-o", str(elf), str(crt0_obj), str(obj), str(libc_a)])
         app_elfs[name] = elf
 
     drv_elfs: dict[str, Path] = {}
@@ -609,7 +634,7 @@ def build_all() -> Path:
         elf = USER_BUILD / f"{name}.elf"
         compile_cxx(clangxx, user_cxxflags, drv_main, obj)
         if needs_rebuild(obj, elf, elf_deps):
-            run([lld, "-T", str(user_ld), "-o", str(elf), *[str(o) for o in lib_objs], str(obj)])
+            run([lld, "-T", str(user_ld), "-o", str(elf), str(crt0_obj), str(obj), str(libc_a)])
         drv_elfs[name] = elf
 
     # 4. Pack 32 MiB CPFS disk image

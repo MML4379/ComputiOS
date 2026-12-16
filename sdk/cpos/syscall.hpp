@@ -44,6 +44,9 @@ namespace cpos::sys {
     constexpr uint64_t SYS_OB_IOCTL = 40;
     constexpr uint64_t SYS_OB_LIST = 41;
     constexpr uint64_t SYS_OB_STAT = 42;
+    constexpr uint64_t SYS_LSEEK = 43;
+    constexpr uint64_t SYS_STAT = 44;
+    constexpr uint64_t SYS_UPTIME_MS = 45;
 
     constexpr uint32_t INPUT_NONE = 0;
     constexpr uint32_t INPUT_KEY = 1;
@@ -55,10 +58,18 @@ namespace cpos::sys {
     constexpr uint64_t POWER_SHUTDOWN = 1;
     constexpr uint64_t POWER_RESTART = 2;
 
-    constexpr uint32_t O_READ = 1u << 0;
-    constexpr uint32_t O_WRITE = 1u << 1;
-    constexpr uint32_t O_CREATE = 1u << 2;
-    constexpr uint32_t O_TRUNC = 1u << 3;
+    constexpr uint32_t OPEN_READ = 1u << 0;
+    constexpr uint32_t OPEN_WRITE = 1u << 1;
+    constexpr uint32_t OPEN_CREATE = 1u << 2;
+    constexpr uint32_t OPEN_TRUNC = 1u << 3;
+
+#pragma push_macro("O_TRUNC")
+#undef O_TRUNC
+    constexpr uint32_t O_READ = OPEN_READ;
+    constexpr uint32_t O_WRITE = OPEN_WRITE;
+    constexpr uint32_t O_CREATE = OPEN_CREATE;
+    constexpr uint32_t O_TRUNC = OPEN_TRUNC;
+#pragma pop_macro("O_TRUNC")
 
     constexpr uint32_t TYPE_FILE = 1;
     constexpr uint32_t TYPE_DIR  = 2;
@@ -313,6 +324,11 @@ namespace cpos::sys {
         uint64_t inode_count;
     };
 
+    struct FileInfo {
+        uint64_t size;
+        uint32_t flags;
+    };
+
     inline int64_t shm_create(uint64_t size) {
         int64_t ret;
         asm volatile("syscall" : "=a"(ret) : "a"(SYS_SHM_CREATE), "D"(size) : "rcx", "r11", "memory");
@@ -466,6 +482,20 @@ namespace cpos::sys {
 
     inline int64_t ob_stat(uint32_t handle, ObInfo* out) {
         return syscall5(SYS_OB_STAT, handle, reinterpret_cast<uint64_t>(out));
+    }
+
+    inline int64_t lseek(uint64_t fd, int64_t offset, uint32_t whence) {
+        return syscall5(SYS_LSEEK, fd, static_cast<uint64_t>(offset), whence);
+    }
+
+    inline int64_t stat(const char* path, FileInfo* out) {
+        return syscall2(SYS_STAT, reinterpret_cast<uint64_t>(path), reinterpret_cast<uint64_t>(out));
+    }
+
+    inline uint64_t uptime_ms() {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_UPTIME_MS) : "rcx", "r11", "memory");
+        return (ret > 0) ? static_cast<uint64_t>(ret) : 0;
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

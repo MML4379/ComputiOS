@@ -18,4 +18,24 @@ namespace std {
     using ::acos;
     using ::fmod;
     using ::fmodf;
+    using ::trunc;
+    using ::truncf;
+    using ::round;
+    using ::roundf;
+    using ::expf;
+    using ::logf;
+    using ::log10;
+    using ::log10f;
+    using ::powf;
+    using ::sinf;
+    using ::cosf;
+    using ::tan;
+    using ::tanf;
+    using ::asin;
+    using ::asinf;
+    using ::acosf;
+    using ::atan;
+    using ::atanf;
+    using ::atan2;
+    using ::atan2f;
 }

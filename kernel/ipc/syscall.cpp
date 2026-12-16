@@ -44,6 +44,9 @@ extern "C" int64_t sys_ob_write(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t
 extern "C" int64_t sys_ob_ioctl(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" int64_t sys_ob_list(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" int64_t sys_ob_stat(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_lseek(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_stat(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_uptime_ms(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -88,7 +91,10 @@ static syscall_fn table[SYS_MAX] = {
     sys_ob_write,
     sys_ob_ioctl,
     sys_ob_list,
-    sys_ob_stat
+    sys_ob_stat,
+    sys_lseek,
+    sys_stat,
+    sys_uptime_ms
 };
 
 extern "C" int64_t syscall_dispatch(uint64_t num, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {

@@ -45,9 +45,11 @@ extern "C" void exception_dispatch(InterruptFrame* frame) {
 extern "C" uint64_t irq_dispatch(InterruptFrame* f) {
     uint8_t irq = f->vector - 32;
 
-    if (irq == 1 || irq == 12) {
+    if (irq == 0) {
+        apic::on_timer_tick();
+    } else if (irq == 1 || irq == 12) {
         ps2::on_irq(irq);
-    } else if (irq != 0) {
+    } else {
         udm::on_irq(irq);
     }
 

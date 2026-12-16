@@ -1,11 +1,12 @@
 #include <stdint.h>
 #include <stddef.h>
-#include <kernel/libk/memory.hpp>
-#include <kernel/gfx/graphics.hpp>
-#include <kernel/drivers/input/ps2.hpp>
-#include <kernel/mm/vmm.hpp>
-#include <kernel/ipc/sys_ipc.hpp>
-#include <kernel/proc/scheduler.hpp>
+#include <libk/memory.hpp>
+#include <gfx/graphics.hpp>
+#include <drivers/input/ps2.hpp>
+#include <mm/vmm.hpp>
+#include <ipc/sys_ipc.hpp>
+#include <proc/scheduler.hpp>
+#include <arch/x86_64/apic.hpp>
 
 namespace {
     constexpr uint64_t PAGE_SIZE = 4096;
@@ -281,4 +282,8 @@ extern "C" int64_t sys_power(uint64_t cmd, uint64_t, uint64_t, uint64_t, uint64_
         for (;;) asm volatile("hlt");
     }
     return -1;
+}
+
+extern "C" int64_t sys_uptime_ms(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return static_cast<int64_t>(apic::uptime_ms());
 }

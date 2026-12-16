@@ -48,6 +48,9 @@ enum SYSCALL_NUMBER : uint64_t {
     SYS_OB_IOCTL = 40,
     SYS_OB_LIST = 41,
     SYS_OB_STAT = 42,
+    SYS_LSEEK = 43,
+    SYS_STAT = 44,
+    SYS_UPTIME_MS = 45,
     SYS_MAX
 };
 

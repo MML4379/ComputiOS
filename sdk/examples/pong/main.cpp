@@ -30,7 +30,7 @@ namespace {
 
 int main() {
     cpos::gui::Window win;
-    if (!win.create("ComputiOS Pong (SDK Demo)", WIN_W, WIN_H)) {
+    if (!win.create("Pong (SDK Game Demo)", WIN_W, WIN_H)) {
         return 1;
     }
 

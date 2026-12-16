@@ -15,8 +15,8 @@ namespace elf {
     static constexpr uint16_t EM_X86_64 = 62;
     static constexpr uint32_t PT_LOAD = 1;
 
-    static constexpr uint64_t USER_STACK_BASE = 0x0000008000100000ULL;
-    static constexpr size_t USER_STACK_PAGES = 4; // 16 KiB user stack
+    static constexpr uint64_t USER_STACK_BASE = 0x0000008010000000ULL;
+    static constexpr size_t USER_STACK_PAGES = 16; // 64 KiB user stack
 
     struct Elf64Ehdr {
         uint8_t  e_ident[16];
@@ -97,8 +97,9 @@ namespace elf {
         uint64_t cr3 = vmm::create_address_space();
         if (!cr3) return -1;
 
-        constexpr int MAX_ELF_PAGES = 128; // up to 512 KiB per image
-        MappedPage mapped[MAX_ELF_PAGES];
+        constexpr int MAX_ELF_PAGES = 4096; // up to 16 MiB per image
+        auto* mapped = (MappedPage*)kmalloc(sizeof(MappedPage) * MAX_ELF_PAGES);
+        if (!mapped) return -1;
         int mapped_count = 0;
 
         for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
@@ -108,6 +109,7 @@ namespace elf {
             if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
             if (ph->p_offset + ph->p_filesz > size) {
                 kputs("ELF: segment out of bounds");
+                kfree(mapped);
                 return -1;
             }
 
@@ -119,7 +121,11 @@ namespace elf {
 
             for (uint64_t vpage = page_start; vpage < page_end; vpage += 4096) {
                 uint64_t phys = get_or_map_page(cr3, vpage, mapped, mapped_count, MAX_ELF_PAGES);
-                if (!phys) return -1;
+                if (!phys) {
+                    kprintf("ELF: failed mapping page 0x%llx (count=%d)\n", vpage, mapped_count);
+                    kfree(mapped);
+                    return -1;
+                }
 
                 // Copy any initialized file bytes that fall inside this page
                 uint64_t copy_lo = (vpage > seg_start) ? vpage : seg_start;
@@ -131,6 +137,7 @@ namespace elf {
                 }
             }
         }
+        kfree(mapped);
 
         // Map user stack
         uint64_t uflags = vmm::PAGE_PRESENT | vmm::PAGE_RW | vmm::PAGE_USER;

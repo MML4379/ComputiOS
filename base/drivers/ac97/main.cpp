@@ -14,6 +14,8 @@ namespace {
     constexpr uint16_t NAM_RESET = 0x00;
     constexpr uint16_t NAM_MASTER_VOL = 0x02;
     constexpr uint16_t NAM_PCM_VOL = 0x18;
+    constexpr uint16_t NAM_EXT_AUDIO_CTRL = 0x2A;
+    constexpr uint16_t NAM_FRONT_DAC_RATE = 0x2C;
 
     // AC97 Bus Master (BAR1 / NABMBAR) registers
     constexpr uint16_t NABM_PO_BDBAR = 0x10;
@@ -31,7 +33,7 @@ namespace {
     constexpr uint32_t BUF_BYTES = 4096;
     constexpr uint32_t BUF_SAMPLES = BUF_BYTES / 2; // 2048 16-bit samples
     constexpr uint32_t BUF_FRAMES = BUF_BYTES / 4; // 1024 stereo frames
-    constexpr uint32_t NUM_DMA_BUFS = 4;
+    constexpr uint32_t NUM_DMA_BUFS = 12; // 12 pages
 
     struct Ac97BdlEntry {
         uint32_t phys_addr;
@@ -46,6 +48,12 @@ namespace {
         uint64_t a1;
         uint64_t a2;
         uint64_t a3;
+    };
+
+    struct ShmCacheEntry {
+        uint64_t shm_id;
+        const int16_t* ptr;
+        bool used;
     };
 
     // 64-entry integer sine table (amplitude 14000, no FPU/SSE needed)
@@ -67,6 +75,14 @@ namespace {
     int16_t* g_pcm_va[NUM_DMA_BUFS] = {};
     uint64_t g_pcm_phys[NUM_DMA_BUFS] = {};
 
+    // Persistent streaming ring state
+    uint32_t g_bdl_head = 0;
+    bool g_dma_active = false;
+
+    constexpr int SHM_CACHE_SIZE = 32;
+    ShmCacheEntry g_shm_cache[SHM_CACHE_SIZE] = {};
+    int g_shm_cache_evict = 0;
+
     static const CposUdmHeader g_udm_meta CPOS_UDM_SECTION = {
         CPOS_UDM_MAGIC, CPOS_UDM_ABI_VERSION, 2, "ac97", {
             cpos_udm_pci_vid_did(0x8086, 0x2415, 10), // t2 - Intel 82801AA (QEMU)
@@ -84,13 +100,40 @@ namespace {
         cpos::sys::syscall5(SYS_YIELD);
     }
 
+    const int16_t* map_shm_cached(uint64_t shm_id) {
+        for (int i = 0; i < SHM_CACHE_SIZE; ++i) {
+            if (g_shm_cache[i].used && g_shm_cache[i].shm_id == shm_id) {
+                return g_shm_cache[i].ptr;
+            }
+        }
+        int64_t ptr = cpos::sys::syscall5(SYS_SHM_MAP, shm_id);
+        if (ptr <= 0) return nullptr;
+
+        int slot = -1;
+        for (int i = 0; i < SHM_CACHE_SIZE; ++i) {
+            if (!g_shm_cache[i].used) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            slot = g_shm_cache_evict;
+            g_shm_cache_evict = (g_shm_cache_evict + 1) % SHM_CACHE_SIZE;
+        }
+        g_shm_cache[slot] = { shm_id, reinterpret_cast<const int16_t*>(ptr), true };
+        return g_shm_cache[slot].ptr;
+    }
+
     void reset_pcm_out() {
+        cpos::sys::port_out(g_nabmbar + NABM_PO_CR, 1, 0);
         cpos::sys::port_out(g_nabmbar + NABM_PO_CR, 1, CR_RR);
         for (int i = 0; i < 10000; i++) {
             if ((cpos::sys::port_in(g_nabmbar + NABM_PO_CR, 1) & CR_RR) == 0) break;
         }
         cpos::sys::port_out(g_nabmbar + NABM_PO_SR, 2, 0x001C);
         cpos::sys::port_out(g_nabmbar + NABM_PO_BDBAR, 4, (uint32_t)g_bdl_phys);
+        g_bdl_head = 0;
+        g_dma_active = false;
     }
 
     bool init_ac97() {
@@ -100,7 +143,6 @@ namespace {
             return false;
         }
 
-        // Enable I/O space (bit 0) and Bus Master (bit 2)
         uint32_t cmd = (uint32_t)cpos::sys::pci_cfg_read((uint64_t)bdf, 0x04, 2);
         cpos::sys::pci_cfg_write((uint64_t)bdf, 0x04, 2, cmd | 0x0005u);
 
@@ -118,12 +160,13 @@ namespace {
         cpos::sys::port_out(g_nabmbar + NABM_GLOB_CNT, 4, 0x00000002u);
         for (volatile int i = 0; i < 200000; i++) {}
 
-        // Reset mixer and unmute Master + PCM Out (~-6dB)
+        // Reset mixer, lock 48 kHz Front DAC rate, unmute Master + PCM Out
         cpos::sys::port_out(g_nambar + NAM_RESET, 2, 0x0000);
-        cpos::sys::port_out(g_nambar + NAM_MASTER_VOL, 2, 0x0404);
+        cpos::sys::port_out(g_nambar + NAM_EXT_AUDIO_CTRL, 2, 0x0001);
+        cpos::sys::port_out(g_nambar + NAM_FRONT_DAC_RATE, 2, SAMPLE_RATE);
+        cpos::sys::port_out(g_nambar + NAM_MASTER_VOL, 2, 0x0202);
         cpos::sys::port_out(g_nambar + NAM_PCM_VOL, 2, 0x0404);
 
-        // Allocate BDL + 4 DMA PCM buffers
         g_bdl = reinterpret_cast<Ac97BdlEntry*>(cpos::sys::alloc_dma_page(&g_bdl_phys));
         if (!g_bdl || g_bdl_phys >= 0x100000000ULL) {
             log("AC97: failed to allocate BDL DMA page\n");
@@ -149,27 +192,35 @@ namespace {
         return true;
     }
 
-    void play_pcm_stream(const int16_t* samples, uint32_t total_frames) {
+    // Gapless non-blocking queue onto the live AC97 BDL ring!
+    void queue_pcm_frames(const int16_t* samples, uint32_t total_frames) {
         if (!samples || total_frames == 0) return;
 
-        reset_pcm_out();
-        uint32_t frames_sent = 0;
-        uint32_t bdl_idx = 0;
-        bool started = false;
+        uint32_t sr = cpos::sys::port_in(g_nabmbar + NABM_PO_SR, 2);
+        if (!g_dma_active || (sr & SR_DCH) != 0) {
+            reset_pcm_out();
+        }
 
+        uint32_t frames_sent = 0;
         while (frames_sent < total_frames) {
-            // Wait if all 4 DMA slots are still queued ahead of CIV
-            if (started) {
+            if (g_dma_active) {
                 while (true) {
-                    uint32_t sr = cpos::sys::port_in(g_nabmbar + NABM_PO_SR, 2);
-                    if (sr & SR_DCH) break;
+                    uint32_t cur_sr = cpos::sys::port_in(g_nabmbar + NABM_PO_SR, 2);
+                    if (cur_sr & SR_DCH) {
+                        // Controller hit LVI while we were preparing; cleanly reset ring
+                        reset_pcm_out();
+                        break;
+                    }
                     uint32_t civ = cpos::sys::port_in(g_nabmbar + NABM_PO_CIV, 1) & 31u;
-                    uint32_t in_flight = (bdl_idx - civ) & 31u;
-                    if (in_flight < (NUM_DMA_BUFS - 1)) break;
+                    // Keep at most (NUM_DMA_BUFS - 2) buffers ahead so we never touch
+                    // the physical page CIV is actively reading!
+                    uint32_t in_flight = ((g_bdl_head - civ) & 31u);
+                    if (in_flight < (NUM_DMA_BUFS - 2)) break;
                     yield_cpu();
                 }
             }
 
+            uint32_t bdl_idx = g_bdl_head;
             uint32_t slot = bdl_idx % NUM_DMA_BUFS;
             uint32_t chunk_frames = total_frames - frames_sent;
             if (chunk_frames > BUF_FRAMES) chunk_frames = BUF_FRAMES;
@@ -184,86 +235,58 @@ namespace {
                 dst[f * 2 + 1] = 0;
             }
 
+            g_bdl[bdl_idx].phys_addr = (uint32_t)g_pcm_phys[slot];
             g_bdl[bdl_idx].samples = (uint16_t)(chunk_frames * 2);
-            cpos::sys::port_out(g_nabmbar + NABM_PO_LVI, 1, bdl_idx);
+            g_bdl[bdl_idx].flags = 0;
 
-            if (!started) {
+            cpos::sys::port_out(g_nabmbar + NABM_PO_LVI, 1, (uint8_t)bdl_idx);
+
+            // Re-check SR_DCH AFTER writing LVI: if CIV hit the old LVI right before our
+            // port_out, AC97 halted with CIV sitting on the previous entry—kick RPBM back on!
+            uint32_t post_sr = cpos::sys::port_in(g_nabmbar + NABM_PO_SR, 2);
+            if (!g_dma_active || (post_sr & SR_DCH) != 0) {
+                cpos::sys::port_out(g_nabmbar + NABM_PO_SR, 2, 0x001C);
                 cpos::sys::port_out(g_nabmbar + NABM_PO_CR, 1, CR_RPBM);
-                started = true;
+                g_dma_active = true;
             }
 
             frames_sent += chunk_frames;
-            bdl_idx = (bdl_idx + 1) & 31u;
+            g_bdl_head = (bdl_idx + 1) & 31u;
         }
-
-        // Wait for DMA to finish the final buffer
-        while ((cpos::sys::port_in(g_nabmbar + NABM_PO_SR, 2) & SR_DCH) == 0) {
-            yield_cpu();
-        }
-        cpos::sys::port_out(g_nabmbar + NABM_PO_CR, 1, 0);
     }
 
     void play_tone(uint32_t freq_hz, uint32_t duration_ms) {
         if (freq_hz < 20 || freq_hz > 20000 || duration_ms == 0) return;
 
-        reset_pcm_out();
         uint32_t total_frames = (SAMPLE_RATE * duration_ms) / 1000u;
         uint32_t phase = 0;
         uint32_t step = (uint32_t)(((uint64_t)freq_hz << 32) / SAMPLE_RATE);
 
+        int16_t temp[BUF_FRAMES * 2];
         uint32_t frames_sent = 0;
-        uint32_t bdl_idx = 0;
-        bool started = false;
 
         while (frames_sent < total_frames) {
-            if (started) {
-                while (true) {
-                    uint32_t sr = cpos::sys::port_in(g_nabmbar + NABM_PO_SR, 2);
-                    if (sr & SR_DCH) break;
-                    uint32_t civ = cpos::sys::port_in(g_nabmbar + NABM_PO_CIV, 1) & 31u;
-                    uint32_t in_flight = (bdl_idx - civ) & 31u;
-                    if (in_flight < (NUM_DMA_BUFS - 1)) break;
-                    yield_cpu();
-                }
-            }
-
-            uint32_t slot = bdl_idx % NUM_DMA_BUFS;
             uint32_t chunk_frames = total_frames - frames_sent;
             if (chunk_frames > BUF_FRAMES) chunk_frames = BUF_FRAMES;
 
-            int16_t* dst = g_pcm_va[slot];
             for (uint32_t f = 0; f < chunk_frames; f++) {
                 uint32_t pos = frames_sent + f;
                 int32_t s = SIN_LUT[phase >> 26];
                 phase += step;
 
-                // Soft attack/release envelope to avoid speaker clicks
                 if (pos < 256) {
                     s = (s * (int32_t)pos) >> 8;
                 } else if (total_frames - pos < 1024) {
                     s = (s * (int32_t)(total_frames - pos)) >> 10;
                 }
 
-                dst[f * 2 + 0] = (int16_t)s;
-                dst[f * 2 + 1] = (int16_t)s;
+                temp[f * 2 + 0] = (int16_t)s;
+                temp[f * 2 + 1] = (int16_t)s;
             }
 
-            g_bdl[bdl_idx].samples = (uint16_t)(chunk_frames * 2);
-            cpos::sys::port_out(g_nabmbar + NABM_PO_LVI, 1, bdl_idx);
-
-            if (!started) {
-                cpos::sys::port_out(g_nabmbar + NABM_PO_CR, 1, CR_RPBM);
-                started = true;
-            }
-
+            queue_pcm_frames(temp, chunk_frames);
             frames_sent += chunk_frames;
-            bdl_idx = (bdl_idx + 1) & 31u;
         }
-
-        while ((cpos::sys::port_in(g_nabmbar + NABM_PO_SR, 2) & SR_DCH) == 0) {
-            yield_cpu();
-        }
-        cpos::sys::port_out(g_nabmbar + NABM_PO_CR, 1, 0);
     }
 
     void play_boot_chime() {
@@ -288,9 +311,9 @@ int main() {
             if (msg.type == audio::MSG_TONE) {
                 play_tone((uint32_t)msg.a0, (uint32_t)msg.a1);
             } else if (msg.type == audio::MSG_PLAY_SHM) {
-                int64_t ptr = cpos::sys::syscall5(SYS_SHM_MAP, msg.a0);
-                if (ptr > 0 && msg.a1 >= 4) {
-                    play_pcm_stream(reinterpret_cast<const int16_t*>(ptr), (uint32_t)(msg.a1 / 4));
+                const int16_t* ptr = map_shm_cached(msg.a0);
+                if (ptr && msg.a1 >= 4) {
+                    queue_pcm_frames(ptr, (uint32_t)(msg.a1 / 4));
                 }
             }
         } else {

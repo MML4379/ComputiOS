@@ -194,7 +194,6 @@ extern "C" clock_t clock(void) {
 }
 
 extern "C" unsigned int sleep(unsigned int seconds) {
-    if (seconds == 0) return 0;
     uint64_t target = cpos::sys::uptime_ms() + static_cast<uint64_t>(seconds) * 1000ULL;
     while (cpos::sys::uptime_ms() < target) {
         cpos::sys::yield();
@@ -203,8 +202,11 @@ extern "C" unsigned int sleep(unsigned int seconds) {
 }
 
 extern "C" int usleep(useconds_t usec) {
-    if (usec == 0) return 0;
     uint64_t ms = (static_cast<uint64_t>(usec) + 999ULL) / 1000ULL;
+    if (ms == 0) {
+        cpos::sys::yield();
+        return 0;
+    }
     uint64_t target = cpos::sys::uptime_ms() + ms;
     while (cpos::sys::uptime_ms() < target) {
         cpos::sys::yield();

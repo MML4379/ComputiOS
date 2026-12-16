@@ -6,6 +6,7 @@
 #include <kernel/libk/memory.hpp>
 #include <kernel/libk/kprint.hpp>
 #include <kernel/ipc/sys_ipc.hpp>
+#include <kernel/obmgr/process.hpp>
 
 extern "C" uint64_t g_current_kstack = 0;
 extern "C" uint8_t kernel_stack_top[];
@@ -65,6 +66,8 @@ namespace scheduler {
         init_fx_area(g_procs[0].fx_area);
         g_current = 0;
         g_ready = true;
+
+        obmgr::ob_register_process(0, "cposkrnl", &g_procs[0], obmgr::OB_FLAG_PERMANENT);
     }
 
     int create_user_process(const void* code, size_t code_size) {
@@ -123,10 +126,11 @@ namespace scheduler {
         p.mmap_next = 0x0000010000000000ULL; // pml4[2], isolated from ELF/stack in pml4[1]
         p.shm_next = 0x0000020000000000ULL; // pml4[4]
 
+        obmgr::ob_register_process(p.pid, "user_raw", &p);
         return slot;
     }
 
-    int spawn_address_space(uint64_t cr3, uint64_t entry_rip, uint64_t user_rsp) {
+    int spawn_address_space(uint64_t cr3, uint64_t entry_rip, uint64_t user_rsp, const char* name) {
         if (!cr3 || !entry_rip || !user_rsp) return -1;
 
         reap();
@@ -167,6 +171,15 @@ namespace scheduler {
         p.mmap_next = 0x0000010000000000ULL; // pml4[2], isolated from ELF/stack in pml4[1]
         p.shm_next = 0x0000020000000000ULL; // pml4[4]
 
+        const char* base = name ? name : "user";
+        for (const char* s = base; *s; ++s) {
+            if (*s == '/' || *s == '\\') base = s + 1;
+        }
+        int ni = 0;
+        for (; base[ni] && ni < 31; ++ni) p.name[ni] = base[ni];
+        p.name[ni] = '\0';
+
+        obmgr::ob_register_process(p.pid, p.name, &p);
         return slot;
     }
 
@@ -215,6 +228,7 @@ namespace scheduler {
 
     static void cleanup_process(Process& p) {
         p.handles.close_all();
+        obmgr::ob_unregister_process(p.pid);
         ipc::on_process_exit(p.pid);
         if (p.cr3) {
             vmm::destroy_address_space(p.cr3);

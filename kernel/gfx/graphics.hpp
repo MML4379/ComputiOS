@@ -30,6 +30,7 @@ namespace gfx {
     // Lifecycle & hardware mode control
     bool init(const FramebufferInfo* boot_fb);
     bool set_mode(uint32_t width, uint32_t height);
+    void register_device();
 
     // Hardware queries
     uint32_t width();

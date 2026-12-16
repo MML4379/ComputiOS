@@ -116,6 +116,7 @@ extern "C" void kernel_main() {
 
     // 7. Driver model
     kdm::kdm_init();
+    serial_register_device();
     kputs("CPOSKRNL: KDM initialized.");
 
     // INPUT DRIVER REGISTRATION
@@ -157,6 +158,7 @@ extern "C" void kernel_main() {
         kputs("CPOS_GFX: Initialization failed!");
         while (1) asm volatile("hlt");
     }
+    gfx::register_device();
 
     elf::spawn("1:/cpos/system/drivers/ac97.elf");
     elf::spawn("1:/cpos/system/login.elf");

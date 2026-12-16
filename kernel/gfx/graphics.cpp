@@ -2,11 +2,42 @@
 #include "font.hpp"
 #include <kernel/libk/kprint.hpp>
 #include <kernel/mm/vmm.hpp>
+#include <kernel/drivers/kdm.hpp>
 
 namespace gfx {
     static FramebufferInfo g_fb{};
     static uint8_t* g_lfb = nullptr;
     static bool g_ready = false;
+    namespace {
+        struct FbDevInfo {
+            uint32_t width;
+            uint32_t height;
+            uint32_t pitch;
+            uint32_t bpp;
+        };
+
+        constexpr uint64_t FB_DEV_GET_INFO = 0x1001;
+        constexpr uint64_t USER_ADDR_MAX   = 0x0000800000000000ULL;
+
+        int fb_dev_open(void*)  { return g_ready ? 0 : -1; }
+        int fb_dev_close(void*) { return 0; }
+
+        int64_t fb_dev_read(void*, void*, size_t, uint64_t)       { return -1; }
+        int64_t fb_dev_write(void*, const void*, size_t, uint64_t) { return -1; }
+
+        int64_t fb_dev_ioctl(void*, uint64_t req, uint64_t arg) {
+            if (!g_ready || req != FB_DEV_GET_INFO) return -1;
+            if (arg == 0 || arg >= USER_ADDR_MAX) return -1;
+            if (sizeof(FbDevInfo) > USER_ADDR_MAX - arg) return -1;
+
+            auto* out = reinterpret_cast<FbDevInfo*>(arg);
+            out->width  = g_fb.width;
+            out->height = g_fb.height;
+            out->pitch  = g_fb.pitch;
+            out->bpp    = g_fb.bpp;
+            return 0;
+        }
+    }
 
     static constexpr uint64_t FB_VIRT_BASE = 0xFFFF'8000'1000'0000ull;
 
@@ -175,5 +206,23 @@ namespace gfx {
             draw_char(cx, y, *s++, fg, bg, true);
             cx += 8;
         }
+    }
+
+    void register_device() {
+        if (!g_ready) return;
+
+        kdm::DevNode node{};
+        node.name = "Framebuffer0";
+        node.type = kdm::DevType::FB;
+        node.unit_id = 0;
+        node.ctx = nullptr;
+
+        node.ops.open = fb_dev_open;
+        node.ops.close = fb_dev_close;
+        node.ops.read = fb_dev_read;
+        node.ops.write = fb_dev_write;
+        node.ops.ioctl = fb_dev_ioctl;
+
+        kdm::kdm_publish_devnode(node);
     }
 }

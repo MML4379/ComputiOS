@@ -3,6 +3,7 @@
 #include <stddef.h>
 
 void serial_init();
+void serial_register_device();
 void serial_write_char(char c);
 void serial_write_str(const char* s);
 void serial_write_hex8(uint8_t v);

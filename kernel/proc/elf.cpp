@@ -7,6 +7,7 @@
 #include <kernel/mm/heap.hpp>
 #include <kernel/libk/memory.hpp>
 #include <kernel/libk/kprint.hpp>
+#include <kernel/obmgr/process.hpp>
 
 namespace elf {
     static constexpr uint16_t ET_EXEC = 2;
@@ -69,7 +70,7 @@ namespace elf {
         return phys;
     }
 
-    int spawn_from_memory(const void* data, size_t size) {
+    int spawn_from_memory(const void* data, size_t size, const char* name) {
         if (!data || size < sizeof(Elf64Ehdr)) return -1;
 
         const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
@@ -141,7 +142,7 @@ namespace elf {
         }
 
         uint64_t user_rsp = USER_STACK_BASE + (USER_STACK_PAGES * 4096);
-        return scheduler::spawn_address_space(cr3, ehdr->e_entry, user_rsp);
+        return scheduler::spawn_address_space(cr3, ehdr->e_entry, user_rsp, name);
     }
 
     int spawn(const char* vfs_path) {
@@ -156,7 +157,7 @@ namespace elf {
 
         size_t got = 0;
         bool ok = vfs::read_file(vfs_path, buf, info.size, &got);
-        int pid = (ok && got == info.size) ? spawn_from_memory(buf, got) : -1;
+        int pid = (ok && got == info.size) ? spawn_from_memory(buf, got, vfs_path) : -1;
 
         kfree(buf);
         if (pid >= 0) {

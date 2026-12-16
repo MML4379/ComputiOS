@@ -1,18 +1,20 @@
 #include "sys_ipc.hpp"
-#include <kernel/libk/memory.hpp>
-#include <kernel/mm/heap.hpp>
-#include <kernel/mm/memory_manager.hpp>
-#include <kernel/mm/vmm.hpp>
-#include <kernel/proc/scheduler.hpp>
+#include <libk/memory.hpp>
+#include <mm/heap.hpp>
+#include <mm/memory_manager.hpp>
+#include <mm/vmm.hpp>
+#include <proc/scheduler.hpp>
+#include <obmgr/object.hpp>
+#include <obmgr/namespace.hpp>
 
 namespace {
-    constexpr uint64_t PAGE_SIZE       = 4096;
-    constexpr uint64_t SHM_BASE        = 0x0000020000000000ULL; // pml4[4]
+    constexpr uint64_t PAGE_SIZE = 4096;
+    constexpr uint64_t SHM_BASE = 0x0000020000000000ULL; // pml4[4]
     constexpr uint64_t USER_ADDR_LIMIT = 0x0000800000000000ULL;
-    constexpr uint64_t MAX_SHM_BYTES   = 16ULL * 1024 * 1024;   // 16 MiB cap per surface
+    constexpr uint64_t MAX_SHM_BYTES = 16ULL * 1024 * 1024;   // 16 MiB cap per surface
     constexpr int MAX_SHM_OBJECTS = 64;
-    constexpr int MAX_PROCS       = 32;
-    constexpr int INBOX_CAP       = 32;
+    constexpr int MAX_PROCS = 32;
+    constexpr int INBOX_CAP = 32;
 
     struct IpcMessage {
         uint32_t sender_pid;
@@ -55,24 +57,159 @@ namespace {
     uint64_t align_up(uint64_t val, uint64_t align) {
         return (val + align - 1) & ~(align - 1);
     }
+
+    struct SectionObNode : obmgr::ObjectHeader {
+        uint32_t shm_id;
+        uint32_t page_count;
+        uint64_t byte_size;
+        char ob_name[24];
+    };
+
+    struct PortObNode : obmgr::ObjectHeader {
+        uint32_t owner_pid;
+        char ob_name[32];
+    };
+
+    const obmgr::ObjectType g_section_ob_type = {
+        "Section",
+        obmgr::ObjectTag::Section,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+    };
+
+    const obmgr::ObjectType g_port_ob_type = {
+        "Port",
+        obmgr::ObjectTag::Port,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+    };
+
+    void format_shm_name(char* out, size_t cap, uint32_t id) {
+        // Produces e.g. "shm_1"
+        const char* prefix = "shm_";
+        size_t pos = 0;
+        for (size_t i = 0; prefix[i] && pos + 1 < cap; ++i) out[pos++] = prefix[i];
+
+        char digits[12];
+        int dlen = 0;
+        if (id == 0) {
+            digits[dlen++] = '0';
+        } else {
+            while (id > 0 && dlen < 11) {
+                digits[dlen++] = static_cast<char>('0' + (id % 10));
+                id /= 10;
+            }
+        }
+        for (int i = dlen - 1; i >= 0 && pos + 1 < cap; --i) out[pos++] = digits[i];
+        out[pos] = '\0';
+    }
+
+    void publish_section_ob(uint32_t id, uint32_t pages, uint64_t bytes) {
+        if (!obmgr::ob_root_dir()) return;
+
+        auto* node = new SectionObNode();
+        if (!node) return;
+
+        format_shm_name(node->ob_name, sizeof(node->ob_name), id);
+        obmgr::ob_init_header(node, &g_section_ob_type, node->ob_name, obmgr::OB_FLAG_NONE);
+        node->shm_id     = id;
+        node->page_count = pages;
+        node->byte_size  = bytes;
+
+        char path[48] = "\\Sections\\";
+        size_t p = 10;
+        for (size_t i = 0; node->ob_name[i] && p + 1 < sizeof(path); ++i) path[p++] = node->ob_name[i];
+        path[p] = '\0';
+
+        if (!obmgr::ob_insert(path, node)) {
+            obmgr::ob_deref(node);
+            return;
+        }
+        obmgr::ob_deref(node); // Namespace owns initial ref
+    }
+
+    void remove_section_ob(uint32_t id) {
+        if (!obmgr::ob_root_dir()) return;
+
+        char name[24];
+        format_shm_name(name, sizeof(name), id);
+
+        char path[48] = "\\Sections\\";
+        size_t p = 10;
+        for (size_t i = 0; name[i] && p + 1 < sizeof(path); ++i) path[p++] = name[i];
+        path[p] = '\0';
+
+        obmgr::ob_remove(path);
+    }
+
+    void publish_port_ob(const char* port_name, uint32_t owner_pid) {
+        if (!obmgr::ob_root_dir() || !port_name || !port_name[0]) return;
+
+        auto* node = new PortObNode();
+        if (!node) return;
+
+        size_t i = 0;
+        for (; port_name[i] && i + 1 < sizeof(node->ob_name); ++i) node->ob_name[i] = port_name[i];
+        node->ob_name[i] = '\0';
+
+        obmgr::ob_init_header(node, &g_port_ob_type, node->ob_name, obmgr::OB_FLAG_NONE);
+        node->owner_pid = owner_pid;
+
+        char path[64] = "\\Ports\\";
+        size_t p = 7;
+        for (size_t j = 0; node->ob_name[j] && p + 1 < sizeof(path); ++j) path[p++] = node->ob_name[j];
+        path[p] = '\0';
+
+        if (!obmgr::ob_insert(path, node)) {
+            obmgr::ob_deref(node);
+            return;
+        }
+        obmgr::ob_deref(node);
+    }
+
+    void remove_port_ob(const char* port_name) {
+        if (!obmgr::ob_root_dir() || !port_name || !port_name[0]) return;
+
+        char path[64] = "\\Ports\\";
+        size_t p = 7;
+        for (size_t j = 0; port_name[j] && p + 1 < sizeof(path); ++j) path[p++] = port_name[j];
+        path[p] = '\0';
+
+        obmgr::ob_remove(path);
+    }
 }
 
 namespace ipc {
     void set_compositor_pid(uint32_t pid) {
         g_compositor_pid = pid;
+        if (pid != 0) {
+            publish_port_ob("compositor", pid);
+        } else {
+            remove_port_ob("compositor");
+        }
     }
 
     void on_process_exit(uint32_t pid) {
         if (pid == 0 || pid >= MAX_PROCS) return;
 
         g_inboxes[pid] = {};
-        if (g_compositor_pid == pid) g_compositor_pid = 0;
+        if (g_compositor_pid == pid) {
+            g_compositor_pid = 0;
+            remove_port_ob("compositor");
+        }
 
         uint32_t bit = 1u << pid;
         for (int i = 0; i < MAX_SHM_OBJECTS; i++) {
             if (!g_shms[i].used || !(g_shms[i].mapped_mask & bit)) continue;
             g_shms[i].mapped_mask &= ~bit;
             if (g_shms[i].mapped_mask == 0) {
+                remove_section_ob((uint32_t)i);
                 for (uint32_t p = 0; p < g_shms[i].page_count; p++) {
                     pmm::free_frame(g_shms[i].frames[p]);
                 }
@@ -97,7 +234,7 @@ extern "C" int64_t sys_shm_create(uint64_t size, uint64_t, uint64_t, uint64_t, u
     if (slot < 0) return -1;
 
     uint64_t aligned = align_up(size, PAGE_SIZE);
-    uint32_t pages   = (uint32_t)(aligned / PAGE_SIZE);
+    uint32_t pages = (uint32_t)(aligned / PAGE_SIZE);
 
     auto* frames = (uint64_t*)kmalloc(pages * sizeof(uint64_t));
     if (!frames) return -1;
@@ -113,10 +250,11 @@ extern "C" int64_t sys_shm_create(uint64_t size, uint64_t, uint64_t, uint64_t, u
         frames[i] = phys;
     }
 
-    g_shms[slot].used        = true;
-    g_shms[slot].page_count  = pages;
+    g_shms[slot].used = true;
+    g_shms[slot].page_count = pages;
     g_shms[slot].mapped_mask = (1u << proc->pid);
-    g_shms[slot].frames      = frames;
+    g_shms[slot].frames = frames;
+    publish_section_ob((uint32_t)slot, pages, aligned);
     return slot;
 }
 
@@ -128,7 +266,7 @@ extern "C" int64_t sys_shm_map(uint64_t shm_id, uint64_t, uint64_t, uint64_t, ui
     if (!shm.used) return -1;
 
     if (proc->shm_next < SHM_BASE) proc->shm_next = SHM_BASE;
-    uint64_t base  = proc->shm_next;
+    uint64_t base = proc->shm_next;
     uint64_t bytes = (uint64_t)shm.page_count * PAGE_SIZE;
     if (base + bytes < base || base + bytes >= USER_ADDR_LIMIT) return -1;
 
@@ -140,7 +278,7 @@ extern "C" int64_t sys_shm_map(uint64_t shm_id, uint64_t, uint64_t, uint64_t, ui
         }
     }
 
-    proc->shm_next   = base + bytes;
+    proc->shm_next = base + bytes;
     shm.mapped_mask |= (1u << proc->pid);
     return (int64_t)base;
 }

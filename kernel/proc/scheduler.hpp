@@ -29,6 +29,7 @@ namespace scheduler {
         uint32_t caps;
         int64_t exit_code;
         State state;
+        char name[32];
         uint64_t cr3;
         uint64_t kernel_stack_base;
         uint64_t kernel_stack_top;
@@ -43,7 +44,7 @@ namespace scheduler {
     void init();
     int create_user_process(const void* code, size_t code_size);
     uint64_t schedule(InterruptFrame* frame);
-    int spawn_address_space(uint64_t cr3, uint64_t entry_rip, uint64_t user_rsp);
+    int spawn_address_space(uint64_t cr3, uint64_t entry_rip, uint64_t user_rsp, const char* name = nullptr);
     Process* current();
     void exit_current(int64_t status = 0);
     int wait_pid(int pid, int64_t* out_status);

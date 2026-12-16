@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <obmgr/object.hpp>
 #include <obmgr/namespace.hpp>
+#include <obmgr/process.hpp>
 #include <proc/scheduler.hpp>
 
 namespace {
@@ -54,6 +55,36 @@ namespace {
             dst[i] = src[i];
         }
         dst[i] = '\0';
+    }
+
+        void format_display_name(char* dst, size_t dst_cap, const obmgr::ObjectHeader* obj) {
+        if (!obj) {
+            if (dst && dst_cap > 0) dst[0] = '\0';
+            return;
+        }
+
+        copy_cstr(dst, dst_cap, obj->name);
+
+        if (obj->type && obj->type->tag == obmgr::ObjectTag::Process) {
+            const auto* proc_obj = static_cast<const obmgr::ProcessObject*>(obj);
+            if (proc_obj->image_name[0] != '\0') {
+                size_t pos = 0;
+                while (pos < dst_cap && dst[pos] != '\0') {
+                    pos++;
+                }
+                const char* prefix = " (";
+                for (size_t i = 0; prefix[i] && pos + 1 < dst_cap; i++) {
+                    dst[pos++] = prefix[i];
+                }
+                for (size_t i = 0; proc_obj->image_name[i] && pos + 2 < dst_cap; i++) {
+                    dst[pos++] = proc_obj->image_name[i];
+                }
+                if (pos + 1 < dst_cap) {
+                    dst[pos++] = ')';
+                }
+                dst[pos] = '\0';
+            }
+        }
     }
 }
 
@@ -161,7 +192,7 @@ extern "C" int64_t sys_ob_list(uint64_t handle, uint64_t out_ptr, uint64_t max_e
     for (obmgr::DirEntry* cur = dir->head; cur && count < max_entries; cur = cur->next) {
         if (!cur->obj) continue;
         ObDirEntry& dst = out[count];
-        copy_cstr(dst.name, sizeof(dst.name), cur->obj->name);
+        format_display_name(dst.name, sizeof(dst.name), cur->obj);
         dst.tag = cur->obj->type ? static_cast<uint16_t>(cur->obj->type->tag) : 0;
         dst._pad = 0;
         dst.ref_count = __atomic_load_n(&cur->obj->ref_count, __ATOMIC_RELAXED);
@@ -184,7 +215,7 @@ extern "C" int64_t sys_ob_stat(uint64_t handle, uint64_t out_ptr, uint64_t, uint
     if (!obj) return -1;
 
     auto* out = reinterpret_cast<ObInfo*>(out_ptr);
-    copy_cstr(out->name, sizeof(out->name), obj->name);
+    format_display_name(out->name, sizeof(out->name), obj);
     copy_cstr(out->type_name, sizeof(out->type_name), (obj->type && obj->type->name) ? obj->type->name : "Unknown");
     out->tag = obj->type ? static_cast<uint16_t>(obj->type->tag) : 0;
     out->_pad = 0;

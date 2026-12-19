@@ -79,6 +79,47 @@ namespace {
     uint32_t g_bdl_head = 0;
     bool g_dma_active = false;
 
+    int32_t g_volume = 75;
+    bool g_muted = false;
+
+    void apply_mixer_volume() {
+        if (g_nambar == 0) return;
+        if (g_muted || g_volume <= 0) {
+            // Bit 15 = Mute, 0x1F1F = max attenuation
+            cpos::sys::port_out(g_nambar + NAM_MASTER_VOL, 2, 0x9F1Fu);
+            return;
+        }
+        int32_t vol = (g_volume > 100) ? 100 : g_volume;
+        uint16_t att = (uint16_t)(((100 - vol) * 31 + 50) / 100);
+        uint16_t reg = (uint16_t)((att << 8) | att);
+        cpos::sys::port_out(g_nambar + NAM_MASTER_VOL, 2, reg);
+    }
+
+    void load_initial_audio_cfg() {
+        int64_t fd = cpos::sys::open("1:/cpos/system/audio.cfg", cpos::sys::O_READ);
+        if (fd < 0) return;
+        char buf[64] = {};
+        int64_t n = cpos::sys::read((uint64_t)fd, buf, sizeof(buf) - 1);
+        cpos::sys::close((uint64_t)fd);
+        if (n <= 0) return;
+        buf[n] = '\0';
+
+        g_muted = (buf[0] == '0');
+        for (int i = 0; buf[i]; i++) {
+            if (buf[i] == 'v' && buf[i + 1] == 'o' && buf[i + 2] == 'l' && buf[i + 3] == '=') {
+                int32_t v = 0;
+                const char* p = buf + i + 4;
+                if (*p >= '0' && *p <= '9') {
+                    while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); p++; }
+                    if (v < 0) v = 0;
+                    if (v > 100) v = 100;
+                    g_volume = v;
+                }
+                break;
+            }
+        }
+    }
+
     constexpr int SHM_CACHE_SIZE = 32;
     ShmCacheEntry g_shm_cache[SHM_CACHE_SIZE] = {};
     int g_shm_cache_evict = 0;
@@ -301,20 +342,42 @@ int main() {
         return 1;
     }
 
-    cpos::sys::service_register(audio::SERVICE_NAME);
-    play_boot_chime();
+    load_initial_audio_cfg();
+    apply_mixer_volume();
 
-    AudioIpcMsg msg{};
+    cpos::sys::service_register(audio::SERVICE_NAME);
+    if (!g_muted && g_volume > 0) {
+        play_boot_chime();
+    }
+
+    cpos::sys::IpcMessage msg{};
     for (;;) {
-        int64_t r = cpos::sys::syscall5(SYS_IPC_RECV, reinterpret_cast<uint64_t>(&msg));
+        int64_t r = cpos::sys::ipc_recv(&msg, false);
         if (r > 0) {
             if (msg.type == audio::MSG_TONE) {
-                play_tone((uint32_t)msg.a0, (uint32_t)msg.a1);
+                if (!g_muted && g_volume > 0) {
+                    play_tone((uint32_t)msg.a0, (uint32_t)msg.a1);
+                }
             } else if (msg.type == audio::MSG_PLAY_SHM) {
                 const int16_t* ptr = map_shm_cached(msg.a0);
                 if (ptr && msg.a1 >= 4) {
                     queue_pcm_frames(ptr, (uint32_t)(msg.a1 / 4));
                 }
+            } else if (msg.type == audio::MSG_SET_VOLUME) {
+                int32_t v = (int32_t)msg.a0;
+                if (v < 0) v = 0;
+                if (v > 100) v = 100;
+                g_volume = v;
+                apply_mixer_volume();
+            } else if (msg.type == audio::MSG_SET_MUTE) {
+                g_muted = (msg.a0 != 0);
+                apply_mixer_volume();
+            } else if (msg.type == audio::MSG_PING) {
+                cpos::sys::IpcMessage rep{};
+                rep.type = audio::MSG_PONG;
+                rep.a0 = (uint64_t)g_volume;
+                rep.a1 = g_muted ? 1ULL : 0ULL;
+                cpos::sys::ipc_send(msg.sender_pid, &rep);
             }
         } else {
             yield_cpu();

@@ -646,6 +646,13 @@ def build_all() -> Path:
         "cpos/system/fonts/ui.ttf": ASSETS_DIR / "fonts/Inter-Regular.ttf",
         "cpos/system/fonts/terminal.ttf": ASSETS_DIR / "fonts/JetBrainsMono-Regular.ttf",
         "cpos/system/cursors/arrow.bmp": ASSETS_DIR / "cursors/arrow.bmp",
+        "cpos/wallpapers/lake.bmp": ASSETS_DIR / "wallpapers/lake.bmp",
+        "cpos/icons/cpos-24.bmp": ASSETS_DIR / "icons/cpos-24.bmp",
+        "cpos/icons/vol-low.bmp": ASSETS_DIR / "icons/vol-low.bmp",
+        "cpos/icons/vol-mid.bmp": ASSETS_DIR / "icons/vol-mid.bmp",
+        "cpos/icons/vol-high.bmp": ASSETS_DIR / "icons/vol-high.bmp",
+        "cpos/icons/vol-mute.bmp": ASSETS_DIR / "icons/vol-mute.bmp",
+        "cpos/icons/vol-none.bmp": ASSETS_DIR / "icons/vol-none.bmp",
     }
 
     system_apps = {"login", "desktop"}
@@ -678,6 +685,8 @@ def build_all() -> Path:
                 "cpos/system/drivers",
                 "cpos/system/fonts",
                 "cpos/system/cursors",
+                "cpos/wallpapers",
+                "cpos/icons"
                 "users",
                 "apps",
             ],

@@ -50,6 +50,19 @@ namespace cpos::ui {
         }
     };
 
+    struct Bitmap {
+        uint32_t* pixels = nullptr; // ARGB (0xAARRGGBB), top-down
+        int32_t width = 0;
+        int32_t height = 0;
+
+        bool valid() const {
+            return pixels != nullptr && width > 0 && height > 0;
+        }
+    };
+
+    bool load_bmp(const char* path, Bitmap* out, bool magenta_key = false);
+    void free_bmp(Bitmap* bmp);
+    void draw_bitmap(gui::Surface& cv, const Bitmap& bmp, int32_t dx, int32_t dy);
     bool load_cursor_bmp(const char* path, CursorImage* out);
     void draw_cursor_image(gui::Surface& cv, const CursorImage& cur, int32_t mx, int32_t my);
 
@@ -61,6 +74,9 @@ namespace cpos::ui {
     bool save_time_config(int32_t tz_minutes, bool use_24h);
     void apply_tz_offset(sys::RtcTime* t, int32_t tz_minutes);
     void format_clock_str(const sys::RtcTime& utc_time, int32_t tz_minutes, bool use_24h, char* out);
+
+    bool load_audio_config(bool* out_enabled, int32_t* out_volume);
+    bool save_audio_config(bool enabled, int32_t volume);
 
     uint32_t blend_rgb(uint32_t fg, uint32_t bg, uint8_t alpha);
     void fill_alpha(gui::Surface& cv, int32_t x, int32_t y, int32_t w, int32_t h,

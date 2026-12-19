@@ -1,5 +1,6 @@
 #include <cpos.h>
 #include <stdint.h>
+#include <cpos/audio.hpp>
 
 namespace {
     constexpr int32_t WIN_W = 660;
@@ -23,7 +24,7 @@ namespace {
     InputFocus g_focus = InputFocus::None;
     bool g_shift = false;
 
-    cpos::ui::ThemeMode g_mode     = cpos::ui::ThemeMode::Dark;
+    cpos::ui::ThemeMode g_mode = cpos::ui::ThemeMode::Dark;
     cpos::ui::AccentColor g_accent = cpos::ui::AccentColor::Blue;
     cpos::ui::Palette g_pal{};
 
@@ -89,25 +90,24 @@ namespace {
         }
     }
 
+    int32_t g_audio_volume = 67;
+
     void load_audio_cfg() {
-        int64_t fd = cpos::sys::open("1:/cpos/system/audio.cfg", cpos::sys::O_READ);
-        if (fd >= 0) {
-            char buf[32] = {};
-            int64_t n = cpos::sys::read((int)fd, buf, sizeof(buf) - 1);
-            cpos::sys::close((int)fd);
-            if (n > 0) {
-                g_audio_enabled = !(buf[0] == '0');
-            }
-        }
+        cpos::ui::load_audio_config(&g_audio_enabled, &g_audio_volume);
     }
 
     void save_audio_cfg() {
-        int64_t fd = cpos::sys::open("1:/cpos/system/audio.cfg",
-                                     cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
-        if (fd >= 0) {
-            const char* val = g_audio_enabled ? "1\n" : "0\n";
-            cpos::sys::write((int)fd, val, 2);
-            cpos::sys::close((int)fd);
+        // Reload latest volume first in case the user dragged the top-bar slider
+        bool dummy = true;
+        cpos::ui::load_audio_config(&dummy, &g_audio_volume);
+        cpos::ui::save_audio_config(g_audio_enabled, g_audio_volume);
+
+        int64_t pid = cpos::sys::service_find(audio::SERVICE_NAME);
+        if (pid > 0) {
+            cpos::sys::IpcMessage m{};
+            m.type = audio::MSG_SET_MUTE;
+            m.a0 = g_audio_enabled ? 0ULL : 1ULL;
+            cpos::sys::ipc_send((uint32_t)pid, &m);
         }
     }
 
@@ -424,10 +424,10 @@ namespace {
             cpos::ui::draw_button(s, font, pal, cx + cw - 126, 322, 110, 28, "About OS...", false, false);
         } else if (g_tab == Tab::PowerAudio) {
             cpos::ui::draw_label(s, font, cx, 16, "Audio & Power", pal.text_primary, 17.0f, 2);
-            cpos::ui::draw_label(s, font, cx, 38, "Configure AC97 system audio and machine power state.",
+            cpos::ui::draw_label(s, font, cx, 38, "Configure system audio and machine power state.",
                                  pal.text_secondary, 12.0f, 1);
 
-            cpos::ui::draw_card(s, font, pal, cx, 64, cw, 108, "System Audio (AC97)");
+            cpos::ui::draw_card(s, font, pal, cx, 64, cw, 108, "System Audio");
             cpos::ui::draw_label(s, font, cx + 16, 112,
                                  g_audio_enabled ? "Status: Enabled" : "Status: Muted",
                                  pal.text_primary, 14.0f, 1);

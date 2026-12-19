@@ -3,13 +3,17 @@
 #include <stdint.h>
 #include <stddef.h>
 
+namespace scheduler {
+    struct Thread;
+}
+
 namespace obmgr {
     struct ObjectHeader;
 
     enum ObjectFlags : uint32_t {
         OB_FLAG_NONE = 0,
-        OB_FLAG_PERMANENT = 1u << 0, // Stays alive in namespace with 0 handles
-        OB_FLAG_STATIC = 1u << 1 // Static/global storage, never free/delete on ref_count == 0
+        OB_FLAG_PERMANENT = 1u << 0,
+        OB_FLAG_STATIC = 1u << 1
     };
 
     enum AccessRights : uint32_t {
@@ -29,7 +33,31 @@ namespace obmgr {
         Section = 3,
         Port = 4,
         Process = 5,
-        File = 6
+        File = 6,
+        Thread = 7,
+        Event = 8
+    };
+
+    enum class WaitType : uint8_t {
+        None = 0,
+        ManualReset = 1,
+        AutoReset = 2
+    };
+
+    struct WaitBlock {
+        WaitBlock* prev;
+        WaitBlock* next;
+        scheduler::Thread* thread;
+        ObjectHeader* obj;
+        int32_t index;
+        bool linked;
+    };
+
+    struct DispatcherHeader {
+        WaitType type;
+        bool signaled;
+        WaitBlock* head;
+        WaitBlock* tail;
     };
 
     struct ObjectType {
@@ -42,28 +70,24 @@ namespace obmgr {
         int64_t (*on_ioctl)(ObjectHeader* obj, uint64_t req, uint64_t arg);
     };
 
-    // Intrusive Base Header - every managed kernel object inherits from ObjectHeader
     struct ObjectHeader {
         const ObjectType* type;
         uint64_t ref_count;
         uint32_t handle_count;
         uint32_t flags;
         char name[64];
-        ObjectHeader* parent; // Owning DirectoryObject (nullptr if unnamed/unlinked)
+        ObjectHeader* parent;
+        DispatcherHeader wait;
     };
 
-    // Initializes an intrusive object header with ref_count = 1, handle_count = 0
     void ob_init_header(ObjectHeader* obj, const ObjectType* type, const char* name = nullptr, uint32_t flags = OB_FLAG_NONE);
 
-    // Pointer referencing counting (kernel-side references)
     void ob_ref(ObjectHeader* obj);
     void ob_deref(ObjectHeader* obj);
 
-    // Handle reference counting (called by per-process handle table)
     void ob_add_handle_ref(ObjectHeader* obj);
     void ob_release_handle_ref(ObjectHeader* obj);
 
-    // Convenience type cast helper with tag check
     template <typename T>
     T* ob_cast(ObjectHeader* obj, ObjectTag expected_tag) {
         if (!obj || !obj->type || obj->type->tag != expected_tag) return nullptr;

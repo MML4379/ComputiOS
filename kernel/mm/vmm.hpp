@@ -21,6 +21,10 @@ namespace vmm {
     static const uint64_t MMIO_PAGE_FLAGS = PAGE_RW | PAGE_CACHE_DISABLE | PAGE_WRITE_THROUGH;
 
     void init();
+    uint64_t kernel_cr3();
+    void init_ap_tlb();
+    void on_tlb_shootdown_ipi();
+
     bool map_page(uint64_t virt, uint64_t phys, uint64_t flags);
     void unmap_page(uint64_t virt);
     uint64_t translate(uint64_t virt);

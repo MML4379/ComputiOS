@@ -33,6 +33,7 @@
 #include <obmgr/object.hpp>
 #include <obmgr/namespace.hpp>
 #include <fs/fat32.hpp>
+#include <arch/x86_64/smp.hpp>
 
 #define FB_INFO_PHYS 0x0008F000
 
@@ -126,6 +127,10 @@ extern "C" void kernel_main() {
     scheduler::init();
     kputs("CPOSKRNL: Scheduler Initialized.");
     boot_splash::set_progress(45);
+
+    // 6b. SMP Multi-Core Bring up
+    smp::init();
+    boot_splash::set_progress(55);
 
     // 7. Driver model
     kdm::kdm_init();

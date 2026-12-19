@@ -1,25 +1,27 @@
 #include "kprint.hpp"
+#include "spinlock.hpp"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
-#include <kernel/arch/x86_64/serial.hpp>
+#include <arch/x86_64/serial.hpp>
+
+static Spinlock g_kprint_lock;
 
 void kputc(char c) {
     serial_write_char(c);
 }
 
 void kputs(const char* s) {
-    // print string then newline
+    ScopedIrqLock guard(g_kprint_lock);
     while (*s) {
         if (*s == '\n') {
-            kputc('\r'); // CRLF for terminals
+            kputc('\r');
         }
         kputc(*s++);
     }
+    kputc('\r');
     kputc('\n');
 }
-
-// integer to string helpers
 
 static void kprint_dec_uint64(uint64_t val) {
     char buf[20];
@@ -45,7 +47,6 @@ static void kprint_dec_uint64(uint64_t val) {
 static void kprint_dec_int64(int64_t val) {
     if (val < 0) {
         kputc('-');
-        // careful with INT64_MIN; cast to unsigned magnitude
         uint64_t mag = (uint64_t)(-(val + 1)) + 1;
         kprint_dec_uint64(mag);
     } else {
@@ -63,9 +64,8 @@ static void kprint_hex_uint64(uint64_t val) {
     }
 }
 
-// --- kprintf implementation ---
-
 void kprintf(const char* fmt, ...) {
+    ScopedIrqLock guard(g_kprint_lock);
     va_list args;
     va_start(args, fmt);
 
@@ -78,7 +78,6 @@ void kprintf(const char* fmt, ...) {
             continue;
         }
 
-        // '%' encountered
         ++fmt;
         if (*fmt == '\0') break;
 
@@ -127,7 +126,6 @@ void kprintf(const char* fmt, ...) {
         }
 
         default:
-            // unknown specifier, print it literally
             kputc('%');
             kputc(spec);
             break;

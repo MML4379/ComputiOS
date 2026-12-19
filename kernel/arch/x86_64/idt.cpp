@@ -3,7 +3,7 @@
 #include <drivers/input/ps2.hpp>
 
 extern "C" void idt_flush(uint64_t);
-extern "C" void *isr_stub_table[];
+extern "C" void* isr_stub_table[];
 
 extern "C" void exception_dispatch(InterruptFrame* frame);
 extern "C" uint64_t irq_dispatch(InterruptFrame* frame);
@@ -27,6 +27,10 @@ static void set_gate(int vec, void* handler, uint8_t ist = 0) {
     };
 }
 
+void idt_load() {
+    idt_flush((uint64_t)&idt_desc);
+}
+
 void idt_init() {
     for (int i = 0; i < 80; i++) {
         set_gate(i, isr_stub_table[i], (i == 8 || i == 14) ? 1 : 0);
@@ -34,5 +38,5 @@ void idt_init() {
     set_gate(0xFF, (void*)isr_spurious, 0);
 
     idt_desc = { sizeof(idt) - 1, (uint64_t)&idt };
-    idt_flush((uint64_t)&idt_desc);
+    idt_load();
 }

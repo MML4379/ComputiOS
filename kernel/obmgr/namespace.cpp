@@ -1,7 +1,9 @@
 #include <obmgr/namespace.hpp>
+#include <libk/spinlock.hpp>
 
 namespace obmgr {
     namespace {
+        Spinlock g_ns_lock;
         DirectoryObject* g_root = nullptr;
 
         bool is_sep(char c) {
@@ -60,14 +62,12 @@ namespace obmgr {
             return nullptr;
         }
 
-        // Walks path up to the parent directory and extracts the final segment into out_leaf.
-        // Returns nullptr if any intermediate directory does not exist or is not a DirectoryObject.
         DirectoryObject* resolve_parent(const char* path, char out_leaf[64]) {
             if (!g_root || !path || !is_sep(path[0])) return nullptr;
 
             const char* p = path;
             while (is_sep(*p)) p++;
-            if (*p == '\0') return nullptr; // Path is root itself, no leaf
+            if (*p == '\0') return nullptr;
 
             DirectoryObject* cur = g_root;
             while (*p) {
@@ -96,7 +96,7 @@ namespace obmgr {
 
         bool attach_child(DirectoryObject* parent, const char* leaf_name, ObjectHeader* obj) {
             if (!parent || !leaf_name || !leaf_name[0] || !obj) return false;
-            if (find_child(parent, leaf_name) != nullptr) return false; // Duplicate name
+            if (find_child(parent, leaf_name) != nullptr) return false;
 
             auto* ent = new DirEntry();
             if (!ent) return false;
@@ -125,15 +125,17 @@ namespace obmgr {
         g_root->head = nullptr;
         g_root->entry_count = 0;
 
-        const char* defaults[4] = {
+        const char* defaults[6] = {
             "\\Devices",
             "\\Ports",
             "\\Sections",
             "\\Processes",
+            "\\Threads",
+            "\\Events",
         };
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 6; i++) {
             DirectoryObject* d = ob_create_dir(defaults[i], OB_FLAG_PERMANENT);
-            if (d) ob_deref(d); // Namespace holds the permanent reference
+            if (d) ob_deref(d);
         }
     }
 
@@ -142,26 +144,32 @@ namespace obmgr {
     }
 
     DirectoryObject* ob_create_dir(const char* path, uint32_t flags) {
-        char leaf[64];
-        DirectoryObject* parent = resolve_parent(path, leaf);
-        if (!parent) return nullptr;
-
         auto* dir = new DirectoryObject();
         if (!dir) return nullptr;
 
-        ob_init_header(dir, &g_dir_type, leaf, flags);
-        dir->head = nullptr;
-        dir->entry_count = 0;
+        bool ok = false;
+        {
+            ScopedIrqLock guard(g_ns_lock);
+            char leaf[64];
+            DirectoryObject* parent = resolve_parent(path, leaf);
+            if (parent) {
+                ob_init_header(dir, &g_dir_type, leaf, flags);
+                dir->head = nullptr;
+                dir->entry_count = 0;
+                ok = attach_child(parent, leaf, dir);
+            }
+        }
 
-        if (!attach_child(parent, leaf, dir)) {
-            ob_deref(dir);
+        if (!ok) {
+            delete dir;
             return nullptr;
         }
-        return dir; // Caller owns initial ref_count (1); namespace holds another (2)
+        return dir;
     }
 
     bool ob_insert(const char* path, ObjectHeader* obj) {
         if (!obj) return false;
+        ScopedIrqLock guard(g_ns_lock);
         char leaf[64];
         DirectoryObject* parent = resolve_parent(path, leaf);
         if (!parent) return false;
@@ -169,7 +177,9 @@ namespace obmgr {
     }
 
     ObjectHeader* ob_lookup(const char* path) {
-        if (!g_root || !path || !is_sep(path[0])) return nullptr;
+        if (!path || !is_sep(path[0])) return nullptr;
+        ScopedIrqLock guard(g_ns_lock);
+        if (!g_root) return nullptr;
 
         const char* p = path;
         while (is_sep(*p)) p++;
@@ -188,30 +198,36 @@ namespace obmgr {
     }
 
     bool ob_remove(const char* path) {
-        char leaf[64];
-        DirectoryObject* parent = resolve_parent(path, leaf);
-        if (!parent) return false;
+        ObjectHeader* removed = nullptr;
+        {
+            ScopedIrqLock guard(g_ns_lock);
+            char leaf[64];
+            DirectoryObject* parent = resolve_parent(path, leaf);
+            if (!parent) return false;
 
-        DirEntry* prev = nullptr;
-        for (DirEntry* cur = parent->head; cur; prev = cur, cur = cur->next) {
-            if (cur->obj && str_eq(cur->obj->name, leaf)) {
-                if (prev) prev->next = cur->next;
-                else parent->head = cur->next;
+            DirEntry* prev = nullptr;
+            for (DirEntry* cur = parent->head; cur; prev = cur, cur = cur->next) {
+                if (cur->obj && str_eq(cur->obj->name, leaf)) {
+                    if (prev) prev->next = cur->next;
+                    else parent->head = cur->next;
 
-                parent->entry_count--;
-                ObjectHeader* obj = cur->obj;
-                delete cur;
-
-                obj->parent = nullptr;
-                ob_deref(obj);
-                return true;
+                    parent->entry_count--;
+                    removed = cur->obj;
+                    removed->parent = nullptr;
+                    delete cur;
+                    break;
+                }
             }
         }
-        return false;
+
+        if (!removed) return false;
+        ob_deref(removed);
+        return true;
     }
 
     uint32_t ob_list_dir(DirectoryObject* dir, char out_names[][64], uint32_t max_entries) {
         if (!dir || !out_names || max_entries == 0) return 0;
+        ScopedIrqLock guard(g_ns_lock);
         uint32_t count = 0;
         for (DirEntry* cur = dir->head; cur && count < max_entries; cur = cur->next) {
             if (!cur->obj) continue;

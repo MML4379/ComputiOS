@@ -3,9 +3,9 @@
 
 namespace cpos::sys {
     constexpr uint64_t SYS_WRITE = 1;
-    constexpr uint64_t SYS_EXIT  = 2;
-    constexpr uint64_t SYS_OPEN  = 3;
-    constexpr uint64_t SYS_READ  = 4;
+    constexpr uint64_t SYS_EXIT = 2;
+    constexpr uint64_t SYS_OPEN = 3;
+    constexpr uint64_t SYS_READ = 4;
     constexpr uint64_t SYS_CLOSE = 5;
     constexpr uint64_t SYS_SPAWN = 6;
     constexpr uint64_t SYS_WAIT = 7;
@@ -47,6 +47,25 @@ namespace cpos::sys {
     constexpr uint64_t SYS_LSEEK = 43;
     constexpr uint64_t SYS_STAT = 44;
     constexpr uint64_t SYS_UPTIME_MS = 45;
+    constexpr uint64_t SYS_THREAD_CREATE = 46;
+    constexpr uint64_t SYS_THREAD_EXIT = 47;
+    constexpr uint64_t SYS_GETTID = 48;
+    constexpr uint64_t SYS_THREAD_JOIN = 49;
+    constexpr uint64_t SYS_WAIT_ONE = 50;
+    constexpr uint64_t SYS_WAIT_ANY = 51;
+    constexpr uint64_t SYS_EVENT_CREATE = 52;
+    constexpr uint64_t SYS_EVENT_SET = 53;
+    constexpr uint64_t SYS_EVENT_RESET = 54;
+    constexpr uint64_t SYS_IPC_PORT_CREATE = 55;
+    constexpr uint64_t SYS_IPC_PORT_SEND = 56;
+    constexpr uint64_t SYS_IPC_PORT_RECV = 57;
+    constexpr uint64_t SYS_IPC_INBOX_HANDLE = 58;
+
+    constexpr uint16_t OB_TAG_EVENT = 8;
+
+    constexpr int64_t WAIT_ERROR = -1;
+    constexpr int64_t WAIT_TIMEOUT = -2;
+    constexpr uint64_t WAIT_INFINITE = 0xFFFFFFFFFFFFFFFFULL;
 
     constexpr uint32_t INPUT_NONE = 0;
     constexpr uint32_t INPUT_KEY = 1;
@@ -72,9 +91,9 @@ namespace cpos::sys {
 #pragma pop_macro("O_TRUNC")
 
     constexpr uint32_t TYPE_FILE = 1;
-    constexpr uint32_t TYPE_DIR  = 2;
+    constexpr uint32_t TYPE_DIR = 2;
 
-    constexpr uint32_t PROT_READ  = 1u << 0;
+    constexpr uint32_t PROT_READ = 1u << 0;
     constexpr uint32_t PROT_WRITE = 1u << 1;
 
     constexpr uint32_t OB_RIGHT_READ = 1u << 0;
@@ -91,6 +110,7 @@ namespace cpos::sys {
     constexpr uint16_t OB_TAG_PORT = 4;
     constexpr uint16_t OB_TAG_PROCESS = 5;
     constexpr uint16_t OB_TAG_FILE = 6;
+    constexpr uint16_t OB_TAG_THREAD = 7;
 
     constexpr uint32_t IPC_COMPOSITOR = 0;
 
@@ -147,12 +167,12 @@ namespace cpos::sys {
     };
 
     enum : uint32_t {
-        MSG_WIN_CREATE = 1, // a0=w, a1=h, a2=shm_id, text=title
-        MSG_WIN_CREATED = 2, // a0=win_id
-        MSG_WIN_PRESENT = 3, // a0=win_id
-        MSG_WIN_CLOSE = 4, // a0=win_id
-        MSG_KEY_EVENT = 5, // a0=scancode, a1=pressed
-        MSG_MOUSE_EVENT = 6  // a0=local_x, a1=local_y, a2=buttons, a3=clicked
+        MSG_WIN_CREATE = 1,
+        MSG_WIN_CREATED = 2,
+        MSG_WIN_PRESENT = 3,
+        MSG_WIN_CLOSE = 4,
+        MSG_KEY_EVENT = 5,
+        MSG_MOUSE_EVENT = 6
     };
 
     inline int64_t fb_info(FbInfo* out) {
@@ -365,10 +385,12 @@ namespace cpos::sys {
 
     inline int64_t sysinfo(SysInfo* out) {
         int64_t ret;
-        asm volatile("syscall"
-        : "=a"(ret)
-        : "a"(SYS_SYSINFO), "D"(out)
-        : "rcx", "r11", "memory");
+        asm volatile(
+            "syscall"
+            : "=a"(ret)
+            : "a"(SYS_SYSINFO), "D"(out)
+            : "rcx", "r11", "memory"
+        );
         return ret;
     }
 
@@ -380,7 +402,8 @@ namespace cpos::sys {
             "syscall"
             : "=a"(ret)
             : "a"(n), "D"(a0), "S"(a1), "d"(a2), [a3] "rm"(a3), [a4] "rm"(a4)
-            : "rcx", "r8", "r10", "r11", "memory");
+            : "rcx", "r8", "r10", "r11", "memory"
+        );
         return ret;
     }
 
@@ -390,7 +413,8 @@ namespace cpos::sys {
             "syscall"
             : "=a"(ret)
             : "a"(n), "D"(a0), "S"(a1)
-            : "rcx", "r11", "memory");
+            : "rcx", "r11", "memory"
+        );
         return ret;
     }
 
@@ -424,7 +448,7 @@ namespace cpos::sys {
         return r < 0 ? nullptr : reinterpret_cast<void*>(r);
     }
 
-    inline int64_t irq_register(uint8_t irq) { 
+    inline int64_t irq_register(uint8_t irq) {
         return syscall5(SYS_IRQ_CTL, irq, 0);
     }
 
@@ -496,6 +520,86 @@ namespace cpos::sys {
         int64_t ret;
         asm volatile("syscall" : "=a"(ret) : "a"(SYS_UPTIME_MS) : "rcx", "r11", "memory");
         return (ret > 0) ? static_cast<uint64_t>(ret) : 0;
+    }
+
+    [[noreturn]] inline void thread_exit(int64_t status = 0) {
+        asm volatile(
+            "syscall"
+            :
+            : "a"(SYS_THREAD_EXIT), "D"(status)
+            : "rcx", "r11", "memory"
+        );
+        for (;;) {}
+    }
+
+    [[noreturn]] inline void _thread_trampoline(uint64_t fn_addr, uint64_t arg) {
+        auto fn = reinterpret_cast<void (*)(void*)>(fn_addr);
+        fn(reinterpret_cast<void*>(arg));
+        thread_exit(0);
+    }
+
+    inline int64_t thread_create(void (*entry)(void*), void* arg = nullptr) {
+        if (!entry) return -1;
+        return syscall5(
+            SYS_THREAD_CREATE,
+            reinterpret_cast<uint64_t>(&_thread_trampoline),
+            reinterpret_cast<uint64_t>(entry),
+            reinterpret_cast<uint64_t>(arg),
+            0
+        );
+    }
+
+    inline int64_t gettid() {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_GETTID) : "rcx", "r11", "memory");
+        return ret;
+    }
+
+    inline int64_t thread_join(int64_t tid, int64_t* out_status = nullptr) {
+        return syscall2(SYS_THREAD_JOIN, static_cast<uint64_t>(tid), reinterpret_cast<uint64_t>(out_status));
+    }
+
+    inline int64_t wait_one(uint32_t handle, uint64_t timeout_ms = WAIT_INFINITE) {
+        return syscall2(SYS_WAIT_ONE, handle, timeout_ms);
+    }
+
+    inline int64_t wait_any(const uint32_t* handles, uint32_t count, uint64_t timeout_ms = WAIT_INFINITE) {
+        return syscall5(SYS_WAIT_ANY, reinterpret_cast<uint64_t>(handles), count, timeout_ms);
+    }
+
+    inline int64_t event_create(const char* name = nullptr, bool manual_reset = false, bool initial_state = false) {
+        return syscall5(
+            SYS_EVENT_CREATE,
+            reinterpret_cast<uint64_t>(name),
+            manual_reset ? 1ULL : 0ULL,
+            initial_state ? 1ULL : 0ULL
+        );
+    }
+
+    inline int64_t event_set(uint32_t handle) {
+        return syscall2(SYS_EVENT_SET, handle, 0);
+    }
+
+    inline int64_t event_reset(uint32_t handle) {
+        return syscall2(SYS_EVENT_RESET, handle, 0);
+    }
+
+    inline int64_t ipc_port_create(const char* name = nullptr) {
+        return syscall2(SYS_IPC_PORT_CREATE, reinterpret_cast<uint64_t>(name), 0);
+    }
+
+    inline int64_t ipc_port_send(uint32_t handle, const IpcMessage* msg) {
+        return syscall2(SYS_IPC_PORT_SEND, handle, reinterpret_cast<uint64_t>(msg));
+    }
+
+    inline int64_t ipc_port_recv(uint32_t handle, IpcMessage* out) {
+        return syscall2(SYS_IPC_PORT_RECV, handle, reinterpret_cast<uint64_t>(out));
+    }
+
+    inline int64_t ipc_inbox_handle() {
+        int64_t ret;
+        asm volatile("syscall" : "=a"(ret) : "a"(SYS_IPC_INBOX_HANDLE) : "rcx", "r11", "memory");
+        return ret;
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

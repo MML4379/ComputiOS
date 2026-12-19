@@ -714,6 +714,7 @@ def run_qemu(img_path: Path) -> None:
     cmd = [
         qemu,
         "-machine", "q35",
+        "-smp", "4",
         "-m", "2G",
         "-serial", "stdio",
         "-vga", "std",

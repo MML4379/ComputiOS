@@ -7,6 +7,7 @@ global isr_spurious
 
 extern exception_dispatch
 extern irq_dispatch
+extern scheduler_post_switch
 
 idt_flush:
     lidt [rdi]
@@ -48,40 +49,63 @@ idt_flush:
     pop rax
 %endmacro
 
+; InterruptFrame::cs is at offset 144 (15 GP regs + vector + error + rip = 18 * 8)
+isr_common_exception:
+    PUSH_REGS
+    test qword [rsp + 144], 3
+    jz .from_kernel
+    swapgs
+.from_kernel:
+    cld
+    mov rdi, rsp
+    call exception_dispatch
+    cli
+    test qword [rsp + 144], 3
+    jz .to_kernel
+    swapgs
+.to_kernel:
+    POP_REGS
+    add rsp, 16
+    iretq
+
+isr_common_irq:
+    PUSH_REGS
+    test qword [rsp + 144], 3
+    jz .from_kernel
+    swapgs
+.from_kernel:
+    cld
+    mov rdi, rsp
+    call irq_dispatch
+    cli
+    mov rsp, rax
+    call scheduler_post_switch
+    test qword [rsp + 144], 3
+    jz .to_kernel
+    swapgs
+.to_kernel:
+    POP_REGS
+    add rsp, 16
+    iretq
+
 %macro ISR_NOERR 1
 isr%1:
     push 0
     push %1
-    PUSH_REGS
-    mov rdi, rsp
-    call exception_dispatch
-    POP_REGS
-    add rsp, 16
-    iretq
+    jmp isr_common_exception
 %endmacro
 
 %macro ISR_ERR 1
 isr%1:
     push %1
-    PUSH_REGS
-    mov rdi, rsp
-    call exception_dispatch
-    POP_REGS
-    add rsp, 16
-    iretq
+    jmp isr_common_exception
 %endmacro
 
 %macro IRQ 1
 isr%1:
     push 0
     push %1
-    PUSH_REGS
-    mov rdi, rsp
-    call irq_dispatch
-    mov rsp, rax ; switch kernel stack if scheduler picked a new task
-    POP_REGS
-    add rsp, 16
-    iretq
+    jmp isr_common_irq
 %endmacro
 
 isr_spurious:
@@ -89,7 +113,7 @@ isr_spurious:
 
 %assign i 0
 %rep 32
-    %if i == 8 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 17
+    %if i == 8 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 17 || i == 21
         ISR_ERR i
     %else
         ISR_NOERR i

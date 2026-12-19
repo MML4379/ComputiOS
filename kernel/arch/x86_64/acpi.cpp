@@ -119,31 +119,45 @@ namespace acpi {
 
         while (ptr + 2 <= end) {
             uint8_t type = ptr[0];
-            uint8_t len  = ptr[1];
+            uint8_t len = ptr[1];
             if (len < 2 || ptr + len > end) break;
 
-            if (type == 1 && len >= 12) {
-                // I/O APIC
+            if (type == 0 && len >= 8) {
+                // Processor Local APIC
+                uint8_t lapic_id = ptr[3];
+                uint32_t flags = *reinterpret_cast<const uint32_t*>(ptr + 4);
+                bool usable = ((flags & 1u) != 0) || ((flags & 2u) != 0);
+                if (usable && g_madt.cpu_count < MAX_MADT_CPUS) {
+                    bool dup = false;
+                    for (uint32_t i = 0; i < g_madt.cpu_count; i++) {
+                        if (g_madt.lapic_ids[i] == lapic_id) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        g_madt.lapic_ids[g_madt.cpu_count++] = lapic_id;
+                    }
+                }
+            } else if (type == 1 && len >= 12) {
                 g_madt.ioapic_phys = *reinterpret_cast<const uint32_t*>(ptr + 4);
                 g_madt.ioapic_gsi_base = *reinterpret_cast<const uint32_t*>(ptr + 8);
             } else if (type == 2 && len >= 10) {
-                // Interrupt Source Override
-                uint8_t  src = ptr[3];
+                uint8_t src = ptr[3];
                 uint32_t gsi = *reinterpret_cast<const uint32_t*>(ptr + 4);
                 uint16_t flags = *reinterpret_cast<const uint16_t*>(ptr + 8);
                 if (src < 16) {
                     g_madt.iso[src] = { true, gsi, flags };
                 }
             } else if (type == 5 && len >= 12) {
-                // 64-bit Local APIC Address Override
                 g_madt.lapic_phys = *reinterpret_cast<const uint64_t*>(ptr + 4);
             }
 
             ptr += len;
         }
 
-        kprintf("ACPI: MADT ok (LAPIC=%x IOAPIC=%x gsi_base=%d)\n",
-                g_madt.lapic_phys, g_madt.ioapic_phys, g_madt.ioapic_gsi_base);
+        kprintf("ACPI: MADT ok (LAPIC=%x IOAPIC=%x gsi_base=%d cpus=%u)\n",
+                g_madt.lapic_phys, g_madt.ioapic_phys, g_madt.ioapic_gsi_base, g_madt.cpu_count);
         return true;
     }
 

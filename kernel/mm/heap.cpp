@@ -1,16 +1,17 @@
 #include "heap.hpp"
 #include "memory_manager.hpp"
 #include "vmm.hpp"
-#include <kernel/libk/kprint.hpp>
-#include <kernel/libk/memory.hpp>
+#include <libk/kprint.hpp>
+#include <libk/memory.hpp>
+#include <libk/spinlock.hpp>
 
 static constexpr uint64_t HEAP_START = 0xFFFF800000100000ULL;
-static constexpr uint64_t HEAP_LIMIT = 0xFFFF800010000000ULL; // 256 MiB of virtual heap
+static constexpr uint64_t HEAP_LIMIT = 0xFFFF800010000000ULL;
 static constexpr uint64_t PAGE_SIZE = 4096;
 static constexpr uint64_t ALIGNMENT = 16;
 
 struct alignas(16) BlockHeader {
-    size_t size; // size of user payload
+    size_t size;
     bool free;
     BlockHeader* next;
     BlockHeader* prev;
@@ -18,10 +19,11 @@ struct alignas(16) BlockHeader {
 
 static_assert(sizeof(BlockHeader) % ALIGNMENT == 0, "BlockHeader must preserve 16-byte alignment");
 
-static BlockHeader* heap_head       = nullptr;
-static BlockHeader* heap_tail       = nullptr;
-static uint64_t       heap_alloc_end  = HEAP_START; // byte offset of next new block
-static uint64_t       heap_mapped_end = HEAP_START; // page-aligned mapped virtual limit
+static Spinlock g_heap_lock;
+static BlockHeader* heap_head = nullptr;
+static BlockHeader* heap_tail = nullptr;
+static uint64_t heap_alloc_end = HEAP_START;
+static uint64_t heap_mapped_end = HEAP_START;
 
 static inline uint64_t align_up(uint64_t addr, uint64_t align) {
     return (addr + align - 1) & ~(align - 1);
@@ -43,6 +45,7 @@ static bool expand_heap(uint64_t needed_end) {
 
         bool ok = vmm::map_page(heap_mapped_end, phys_frame, vmm::PAGE_PRESENT | vmm::PAGE_RW);
         if (!ok) {
+            pmm::free_frame(phys_frame);
             kprintf("CPOS_HEAP: failed to map heap page at %x\n", heap_mapped_end);
             return false;
         }
@@ -54,6 +57,7 @@ static bool expand_heap(uint64_t needed_end) {
 }
 
 void heap_init() {
+    ScopedIrqLock guard(g_heap_lock);
     heap_head = nullptr;
     heap_tail = nullptr;
     heap_alloc_end = HEAP_START;
@@ -65,12 +69,11 @@ void heap_init() {
 void* kmalloc(size_t size) {
     if (size == 0) return nullptr;
 
+    ScopedIrqLock guard(g_heap_lock);
     size = align_up(size, ALIGNMENT);
 
-    // First-fit search for a free block
     for (BlockHeader* curr = heap_head; curr; curr = curr->next) {
         if (curr->free && curr->size >= size) {
-            // Split if the leftover space can hold another header + aligned payload
             if (curr->size >= size + sizeof(BlockHeader) + ALIGNMENT) {
                 auto* split = (BlockHeader*)((uint64_t)curr + sizeof(BlockHeader) + size);
                 split->size = curr->size - size - sizeof(BlockHeader);
@@ -93,8 +96,7 @@ void* kmalloc(size_t size) {
         }
     }
 
-    // No free block fits: append contiguously at heap_alloc_end
-    uint64_t block_addr    = heap_alloc_end;
+    uint64_t block_addr = heap_alloc_end;
     uint64_t new_alloc_end = block_addr + sizeof(BlockHeader) + size;
 
     if (new_alloc_end > heap_mapped_end) {
@@ -124,10 +126,10 @@ void* kmalloc(size_t size) {
 void kfree(void* ptr) {
     if (!ptr) return;
 
+    ScopedIrqLock guard(g_heap_lock);
     auto* block = (BlockHeader*)((uint64_t)ptr - sizeof(BlockHeader));
     block->free = true;
 
-    // Coalesce with next block if free
     if (block->next && block->next->free) {
         BlockHeader* next = block->next;
         block->size += sizeof(BlockHeader) + next->size;
@@ -139,7 +141,6 @@ void kfree(void* ptr) {
         }
     }
 
-    // Coalesce with previous block if free
     if (block->prev && block->prev->free) {
         BlockHeader* prev = block->prev;
         prev->size += sizeof(BlockHeader) + block->size;

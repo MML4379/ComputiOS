@@ -38,3 +38,33 @@ extern "C" int64_t sys_wait(uint64_t pid, uint64_t status_ptr, uint64_t, uint64_
 
     return ret;
 }
+
+extern "C" int64_t sys_thread_create(uint64_t entry_rip, uint64_t arg0, uint64_t arg1, uint64_t user_rsp, uint64_t) {
+    if (entry_rip == 0 || entry_rip >= USER_ADDR_LIMIT) return -1;
+    if (user_rsp != 0 && (user_rsp < 0x1000 || user_rsp >= USER_ADDR_LIMIT)) return -1;
+    return scheduler::create_thread(entry_rip, arg0, arg1, user_rsp);
+}
+
+extern "C" int64_t sys_thread_exit(uint64_t status, uint64_t, uint64_t, uint64_t, uint64_t) {
+    scheduler::exit_current_thread((int64_t)status);
+    return 0;
+}
+
+extern "C" int64_t sys_gettid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return (int64_t)scheduler::current_tid();
+}
+
+extern "C" int64_t sys_thread_join(uint64_t tid, uint64_t status_ptr, uint64_t, uint64_t, uint64_t) {
+    int64_t status = 0;
+    int ret = scheduler::join_thread((int)tid, &status);
+    if (ret < 0) return -1;
+
+    if (status_ptr != 0) {
+        if (status_ptr >= USER_ADDR_LIMIT || status_ptr + sizeof(int64_t) > USER_ADDR_LIMIT) {
+            return -1;
+        }
+        *reinterpret_cast<int64_t*>(status_ptr) = status;
+    }
+
+    return ret;
+}

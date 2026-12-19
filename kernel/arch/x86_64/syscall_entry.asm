@@ -3,19 +3,15 @@ default rel
 
 global syscall_entry
 extern syscall_dispatch
-extern kernel_stack_top
-extern g_current_kstack
-
-section .bss
-user_rsp_save: resq 1
 
 section .text
 
 syscall_entry:
-    mov [user_rsp_save], rsp
-    mov rsp, [g_current_kstack]
+    swapgs
+    mov [gs:0], rsp
+    mov rsp, [gs:8]
 
-    push qword [user_rsp_save]
+    push qword [gs:0]
     push rcx
     push r11
 
@@ -33,8 +29,8 @@ syscall_entry:
     push r9
     push r10
 
-    mov r9,  r8
-    mov r8,  r10
+    mov r9, r8
+    mov r8, r10
     mov rcx, rdx
     mov rdx, rsi
     mov rsi, rdi
@@ -43,6 +39,8 @@ syscall_entry:
     sub rsp, 8
     call syscall_dispatch
     add rsp, 8
+
+    cli
 
     pop r10
     pop r9
@@ -62,4 +60,5 @@ syscall_entry:
     pop rcx
     pop rsp
 
+    swapgs
     o64 sysret

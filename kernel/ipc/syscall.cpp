@@ -47,6 +47,19 @@ extern "C" int64_t sys_ob_stat(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)
 extern "C" int64_t sys_lseek(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" int64_t sys_stat(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" int64_t sys_uptime_ms(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_thread_create(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_thread_exit(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_gettid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_thread_join(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_wait_one(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_wait_any(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_event_create(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_event_set(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_event_reset(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ipc_port_create(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ipc_port_send(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ipc_port_recv(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_ipc_inbox_handle(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -94,7 +107,20 @@ static syscall_fn table[SYS_MAX] = {
     sys_ob_stat,
     sys_lseek,
     sys_stat,
-    sys_uptime_ms
+    sys_uptime_ms,
+    sys_thread_create,
+    sys_thread_exit,
+    sys_gettid,
+    sys_thread_join,
+    sys_wait_one,
+    sys_wait_any,
+    sys_event_create,
+    sys_event_set,
+    sys_event_reset,
+    sys_ipc_port_create,
+    sys_ipc_port_send,
+    sys_ipc_port_recv,
+    sys_ipc_inbox_handle
 };
 
 extern "C" int64_t syscall_dispatch(uint64_t num, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {

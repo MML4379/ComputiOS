@@ -3,29 +3,29 @@
 
 #include <libk/kprint.hpp>
 #include <libk/memory.hpp>
+#include <libk/spinlock.hpp>
 #include <libk/string.hpp>
 #include <mm/vmm.hpp>
 #include <mm/memory_manager.hpp>
 #include <drivers/kdm.hpp>
 
 namespace ahci {
-
-    static constexpr uint32_t SATA_SIG_ATA   = 0x00000101;
+    static constexpr uint32_t SATA_SIG_ATA = 0x00000101;
     static constexpr uint32_t SATA_SIG_ATAPI = 0xEB140101;
-    static constexpr uint32_t SATA_SIG_PM    = 0x96690101;
-    static constexpr uint32_t SATA_SIG_SEMB  = 0xC33C0101;
+    static constexpr uint32_t SATA_SIG_PM = 0x96690101;
+    static constexpr uint32_t SATA_SIG_SEMB = 0xC33C0101;
 
-    static constexpr uint32_t HBA_PxCMD_ST   = 0x0001;
-    static constexpr uint32_t HBA_PxCMD_FRE  = 0x0010;
-    static constexpr uint32_t HBA_PxCMD_FR   = 0x4000;
-    static constexpr uint32_t HBA_PxCMD_CR   = 0x8000;
-    static constexpr uint32_t HBA_PxIS_TFES  = (1u << 30);
+    static constexpr uint32_t HBA_PxCMD_ST = 0x0001;
+    static constexpr uint32_t HBA_PxCMD_FRE = 0x0010;
+    static constexpr uint32_t HBA_PxCMD_FR = 0x4000;
+    static constexpr uint32_t HBA_PxCMD_CR = 0x8000;
+    static constexpr uint32_t HBA_PxIS_TFES = (1u << 30);
 
-    static constexpr uint8_t  ATA_DEV_BUSY         = 0x80;
-    static constexpr uint8_t  ATA_DEV_DRQ          = 0x08;
-    static constexpr uint8_t  ATA_CMD_READ_DMA_EX  = 0x25;
-    static constexpr uint8_t  ATA_CMD_WRITE_DMA_EX = 0x35;
-    static constexpr uint8_t  FIS_TYPE_REG_H2D     = 0x27;
+    static constexpr uint8_t ATA_DEV_BUSY = 0x80;
+    static constexpr uint8_t ATA_DEV_DRQ = 0x08;
+    static constexpr uint8_t ATA_CMD_READ_DMA_EX = 0x25;
+    static constexpr uint8_t ATA_CMD_WRITE_DMA_EX = 0x35;
+    static constexpr uint8_t FIS_TYPE_REG_H2D = 0x27;
 
     struct HBAPort {
         uint32_t clb;
@@ -61,21 +61,21 @@ namespace ahci {
         uint32_t em_ctl;
         uint32_t cap2;
         uint32_t bohc;
-        uint8_t  rsv[0xA0 - 0x2C];
-        uint8_t  vendor[0x100 - 0xA0];
+        uint8_t rsv[0xA0 - 0x2C];
+        uint8_t vendor[0x100 - 0xA0];
         HBAPort ports[32];
     };
 
     struct HBACmdHeader {
-        uint8_t  cfl:5;
-        uint8_t  a:1;
-        uint8_t  w:1;
-        uint8_t  p:1;
-        uint8_t  r:1;
-        uint8_t  b:1;
-        uint8_t  c:1;
-        uint8_t  rsv0:1;
-        uint8_t  pmp:4;
+        uint8_t cfl:5;
+        uint8_t a:1;
+        uint8_t w:1;
+        uint8_t p:1;
+        uint8_t r:1;
+        uint8_t b:1;
+        uint8_t c:1;
+        uint8_t rsv0:1;
+        uint8_t pmp:4;
         uint16_t prdtl;
         volatile uint32_t prdbc;
         uint32_t ctba;
@@ -100,40 +100,41 @@ namespace ahci {
     } __attribute__((packed));
 
     struct FisRegH2D {
-        uint8_t  fis_type;
-        uint8_t  pmport:4;
-        uint8_t  rsv0:3;
-        uint8_t  c:1;
-        uint8_t  command;
-        uint8_t  featurel;
-        uint8_t  lba0;
-        uint8_t  lba1;
-        uint8_t  lba2;
-        uint8_t  device;
-        uint8_t  lba3;
-        uint8_t  lba4;
-        uint8_t  lba5;
-        uint8_t  featureh;
-        uint8_t  countl;
-        uint8_t  counth;
-        uint8_t  icc;
-        uint8_t  control;
-        uint8_t  rsv1[4];
+        uint8_t fis_type;
+        uint8_t pmport:4;
+        uint8_t rsv0:3;
+        uint8_t c:1;
+        uint8_t command;
+        uint8_t featurel;
+        uint8_t lba0;
+        uint8_t lba1;
+        uint8_t lba2;
+        uint8_t device;
+        uint8_t lba3;
+        uint8_t lba4;
+        uint8_t lba5;
+        uint8_t featureh;
+        uint8_t countl;
+        uint8_t counth;
+        uint8_t icc;
+        uint8_t control;
+        uint8_t rsv1[4];
     } __attribute__((packed));
 
     struct AhciDisk {
+        Spinlock lock;
         volatile HBARegs* hba;
         volatile HBAPort* port;
         uint32_t port_no;
         uint64_t clb_phys;
         uint64_t fb_phys;
         uint64_t ctba_phys;
-        uint64_t dma_buf_phys; // 4 KiB (8-sector) bounce buffer
+        uint64_t dma_buf_phys;
     };
 
     static constexpr int MAX_DISKS = 8;
     static AhciDisk* g_disks[MAX_DISKS] = {};
-    static int       g_disk_count = 0;
+    static int g_disk_count = 0;
 
     static void stop_cmd(volatile HBAPort* port) {
         port->cmd &= ~HBA_PxCMD_ST;
@@ -154,31 +155,30 @@ namespace ahci {
     static bool rebase_port(AhciDisk* disk) {
         stop_cmd(disk->port);
 
-        disk->clb_phys     = pmm::alloc_frame();
-        disk->fb_phys      = pmm::alloc_frame();
-        disk->ctba_phys    = pmm::alloc_frame();
+        disk->clb_phys = pmm::alloc_frame();
+        disk->fb_phys = pmm::alloc_frame();
+        disk->ctba_phys = pmm::alloc_frame();
         disk->dma_buf_phys = pmm::alloc_frame();
         if (!disk->clb_phys || !disk->fb_phys || !disk->ctba_phys || !disk->dma_buf_phys) {
             return false;
         }
 
-        memset((void*)disk->clb_phys,     0, 4096);
-        memset((void*)disk->fb_phys,      0, 4096);
-        memset((void*)disk->ctba_phys,    0, 4096);
+        memset((void*)disk->clb_phys, 0, 4096);
+        memset((void*)disk->fb_phys, 0, 4096);
+        memset((void*)disk->ctba_phys, 0, 4096);
         memset((void*)disk->dma_buf_phys, 0, 4096);
 
-        disk->port->clb  = (uint32_t)(disk->clb_phys & 0xFFFFFFFF);
+        disk->port->clb = (uint32_t)(disk->clb_phys & 0xFFFFFFFF);
         disk->port->clbu = (uint32_t)(disk->clb_phys >> 32);
-        disk->port->fb   = (uint32_t)(disk->fb_phys & 0xFFFFFFFF);
-        disk->port->fbu  = (uint32_t)(disk->fb_phys >> 32);
+        disk->port->fb = (uint32_t)(disk->fb_phys & 0xFFFFFFFF);
+        disk->port->fbu = (uint32_t)(disk->fb_phys >> 32);
 
-        // Wire slot 0's command header to our command table
         auto* cmd_hdr = reinterpret_cast<HBACmdHeader*>(disk->clb_phys);
-        cmd_hdr[0].ctba  = (uint32_t)(disk->ctba_phys & 0xFFFFFFFF);
+        cmd_hdr[0].ctba = (uint32_t)(disk->ctba_phys & 0xFFFFFFFF);
         cmd_hdr[0].ctbau = (uint32_t)(disk->ctba_phys >> 32);
 
         disk->port->serr = 0xFFFFFFFF;
-        disk->port->is   = 0xFFFFFFFF;
+        disk->port->is = 0xFFFFFFFF;
 
         start_cmd(disk->port);
         return true;
@@ -187,11 +187,12 @@ namespace ahci {
     static bool do_io(AhciDisk* disk, uint64_t lba, uint32_t count, void* buf, bool write) {
         if (!disk || !buf || count == 0) return false;
 
+        ScopedIrqLock guard(disk->lock);
         volatile HBAPort* port = disk->port;
         uint8_t* ptr = reinterpret_cast<uint8_t*>(buf);
 
         while (count > 0) {
-            uint32_t chunk = (count > 8) ? 8 : count; // max 4 KiB per bounce transfer
+            uint32_t chunk = (count > 8) ? 8 : count;
             uint32_t bytes = chunk * 512;
 
             if (write) {
@@ -211,24 +212,24 @@ namespace ahci {
             }
 
             auto* cmd_hdr = reinterpret_cast<HBACmdHeader*>(disk->clb_phys);
-            cmd_hdr[0].cfl   = sizeof(FisRegH2D) / sizeof(uint32_t);
-            cmd_hdr[0].w     = write ? 1 : 0;
+            cmd_hdr[0].cfl = sizeof(FisRegH2D) / sizeof(uint32_t);
+            cmd_hdr[0].w = write ? 1 : 0;
             cmd_hdr[0].prdtl = 1;
             cmd_hdr[0].prdbc = 0;
 
             auto* cmd_tbl = reinterpret_cast<HBACmdTable*>(disk->ctba_phys);
             memset(cmd_tbl, 0, sizeof(HBACmdTable));
 
-            cmd_tbl->prdt[0].dba  = (uint32_t)(disk->dma_buf_phys & 0xFFFFFFFF);
+            cmd_tbl->prdt[0].dba = (uint32_t)(disk->dma_buf_phys & 0xFFFFFFFF);
             cmd_tbl->prdt[0].dbau = (uint32_t)(disk->dma_buf_phys >> 32);
-            cmd_tbl->prdt[0].dbc  = bytes - 1;
-            cmd_tbl->prdt[0].i    = 1;
+            cmd_tbl->prdt[0].dbc = bytes - 1;
+            cmd_tbl->prdt[0].i = 1;
 
             auto* fis = reinterpret_cast<FisRegH2D*>(&cmd_tbl->cfis);
             fis->fis_type = FIS_TYPE_REG_H2D;
-            fis->c        = 1;
-            fis->command  = write ? ATA_CMD_WRITE_DMA_EX : ATA_CMD_READ_DMA_EX;
-            fis->device   = 1 << 6; // LBA mode
+            fis->c = 1;
+            fis->command = write ? ATA_CMD_WRITE_DMA_EX : ATA_CMD_READ_DMA_EX;
+            fis->device = 1 << 6;
 
             fis->lba0 = (uint8_t)(lba & 0xFF);
             fis->lba1 = (uint8_t)((lba >> 8) & 0xFF);
@@ -240,7 +241,6 @@ namespace ahci {
             fis->countl = (uint8_t)(chunk & 0xFF);
             fis->counth = (uint8_t)((chunk >> 8) & 0xFF);
 
-            // Issue command on slot 0
             port->ci = 1u;
 
             while (true) {
@@ -262,8 +262,8 @@ namespace ahci {
                 memcpy(ptr, (void*)disk->dma_buf_phys, bytes);
             }
 
-            lba   += chunk;
-            ptr   += bytes;
+            lba += chunk;
+            ptr += bytes;
             count -= chunk;
         }
 
@@ -301,7 +301,7 @@ namespace ahci {
     }
 
     static const kdm::MatchRule g_ahci_rules[] = {
-        kdm::make_pci_class(0x01, 0x06, 0x01, 10), // Mass Storage / SATA / AHCI 1.0
+        kdm::make_pci_class(0x01, 0x06, 0x01, 10),
     };
 
     static bool ahci_probe(kdm::Device* dev);
@@ -361,8 +361,8 @@ namespace ahci {
                 kprintf("AHCI: SATA (ATA) device on port %d\n", i);
 
                 auto* disk = new AhciDisk{};
-                disk->hba     = hba;
-                disk->port    = port;
+                disk->hba = hba;
+                disk->port = port;
                 disk->port_no = (uint32_t)i;
 
                 if (!rebase_port(disk)) {
@@ -374,7 +374,6 @@ namespace ahci {
                 uint32_t disk_unit = (uint32_t)g_disk_count;
                 g_disks[g_disk_count++] = disk;
 
-                // Format "Disk0", "Disk1", etc.
                 char* dname = g_disk_names[disk_unit];
                 dname[0] = 'D'; dname[1] = 'i'; dname[2] = 's'; dname[3] = 'k';
                 if (disk_unit < 10) {
@@ -387,11 +386,11 @@ namespace ahci {
                 }
 
                 kdm::DevNode node{};
-                node.name      = dname;
-                node.type      = kdm::DevType::BLOCK;
-                node.unit_id   = disk_unit;
-                node.ctx       = disk;
-                node.ops.read  = ahci_read_devnode;
+                node.name = dname;
+                node.type = kdm::DevType::BLOCK;
+                node.unit_id = disk_unit;
+                node.ctx = disk;
+                node.ops.read = ahci_read_devnode;
                 node.ops.write = ahci_write_devnode;
                 kdm::kdm_publish_devnode(node);
             }
@@ -399,5 +398,4 @@ namespace ahci {
 
         return true;
     }
-
-} // namespace ahci
+}

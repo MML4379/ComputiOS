@@ -3,6 +3,7 @@
 #include <obmgr/object.hpp>
 #include <obmgr/namespace.hpp>
 #include <obmgr/process.hpp>
+#include <obmgr/wait.hpp>
 #include <proc/scheduler.hpp>
 
 namespace {
@@ -41,7 +42,7 @@ namespace {
             if (src[i] == '\0') return true;
         }
         dst[dst_cap - 1] = '\0';
-        return false; // Path exceeded dst_cap without null terminator
+        return false;
     }
 
     void copy_cstr(char* dst, size_t dst_cap, const char* src) {
@@ -57,7 +58,7 @@ namespace {
         dst[i] = '\0';
     }
 
-        void format_display_name(char* dst, size_t dst_cap, const obmgr::ObjectHeader* obj) {
+    void format_display_name(char* dst, size_t dst_cap, const obmgr::ObjectHeader* obj) {
         if (!obj) {
             if (dst && dst_cap > 0) dst[0] = '\0';
             return;
@@ -101,9 +102,7 @@ extern "C" int64_t sys_ob_open(uint64_t path_ptr, uint64_t rights, uint64_t, uin
     uint32_t granted = (rights == 0) ? obmgr::OB_RIGHT_READ : static_cast<uint32_t>(rights);
     obmgr::Handle h = proc->handles.alloc(obj, granted);
 
-    // Drop the lookup reference; the handle table now owns its own reference
     obmgr::ob_deref(obj);
-
     return (h == obmgr::INVALID_HANDLE) ? -1 : static_cast<int64_t>(h);
 }
 
@@ -224,5 +223,103 @@ extern "C" int64_t sys_ob_stat(uint64_t handle, uint64_t out_ptr, uint64_t, uint
     out->handle_count = __atomic_load_n(&obj->handle_count, __ATOMIC_RELAXED);
 
     obmgr::ob_deref(obj);
+    return 0;
+}
+
+extern "C" int64_t sys_wait_one(uint64_t handle, uint64_t timeout_ms, uint64_t, uint64_t, uint64_t) {
+    scheduler::Process* proc = scheduler::current();
+    if (!proc) return obmgr::WAIT_ERROR;
+
+    obmgr::ObjectHeader* obj = proc->handles.get(
+        static_cast<obmgr::Handle>(handle),
+        obmgr::OB_RIGHT_NONE
+    );
+    if (!obj) return obmgr::WAIT_ERROR;
+
+    int64_t res = obmgr::wait_one(obj, timeout_ms);
+    obmgr::ob_deref(obj);
+    return res;
+}
+
+extern "C" int64_t sys_wait_any(uint64_t handles_ptr, uint64_t count, uint64_t timeout_ms, uint64_t, uint64_t) {
+    scheduler::Process* proc = scheduler::current();
+    if (!proc || count == 0 || count > obmgr::MAX_WAIT_OBJECTS) return obmgr::WAIT_ERROR;
+
+    size_t bytes = static_cast<size_t>(count) * sizeof(uint32_t);
+    if (!is_user_range(handles_ptr, bytes)) return obmgr::WAIT_ERROR;
+
+    uint32_t handles[obmgr::MAX_WAIT_OBJECTS];
+    const auto* user_handles = reinterpret_cast<const uint32_t*>(handles_ptr);
+    for (uint64_t i = 0; i < count; i++) {
+        handles[i] = user_handles[i];
+    }
+
+    obmgr::ObjectHeader* objs[obmgr::MAX_WAIT_OBJECTS];
+    for (uint64_t i = 0; i < count; i++) {
+        objs[i] = proc->handles.get(handles[i], obmgr::OB_RIGHT_NONE);
+        if (!objs[i] || objs[i]->wait.type == obmgr::WaitType::None) {
+            if (objs[i]) obmgr::ob_deref(objs[i]);
+            for (uint64_t j = 0; j < i; j++) obmgr::ob_deref(objs[j]);
+            return obmgr::WAIT_ERROR;
+        }
+    }
+
+    int64_t res = obmgr::wait_any(objs, static_cast<uint32_t>(count), timeout_ms);
+    for (uint64_t i = 0; i < count; i++) {
+        obmgr::ob_deref(objs[i]);
+    }
+    return res;
+}
+
+extern "C" int64_t sys_event_create(uint64_t name_ptr, uint64_t manual_reset, uint64_t initial_state, uint64_t, uint64_t) {
+    scheduler::Process* proc = scheduler::current();
+    if (!proc) return -1;
+
+    char name[64] = {};
+    if (name_ptr != 0) {
+        if (!copy_user_str(name, sizeof(name), name_ptr)) return -1;
+    }
+
+    obmgr::EventObject* ev = obmgr::ob_create_event(
+        name[0] ? name : nullptr,
+        manual_reset != 0,
+        initial_state != 0
+    );
+    if (!ev) return -1;
+
+    obmgr::Handle h = proc->handles.alloc(ev, obmgr::OB_RIGHT_ALL);
+    obmgr::ob_deref(ev);
+    return (h == obmgr::INVALID_HANDLE) ? -1 : static_cast<int64_t>(h);
+}
+
+extern "C" int64_t sys_event_set(uint64_t handle, uint64_t, uint64_t, uint64_t, uint64_t) {
+    scheduler::Process* proc = scheduler::current();
+    if (!proc) return -1;
+
+    auto* ev = proc->handles.get_as<obmgr::EventObject>(
+        static_cast<obmgr::Handle>(handle),
+        obmgr::ObjectTag::Event,
+        obmgr::OB_RIGHT_WRITE
+    );
+    if (!ev) return -1;
+
+    obmgr::ob_signal(ev);
+    obmgr::ob_deref(ev);
+    return 0;
+}
+
+extern "C" int64_t sys_event_reset(uint64_t handle, uint64_t, uint64_t, uint64_t, uint64_t) {
+    scheduler::Process* proc = scheduler::current();
+    if (!proc) return -1;
+
+    auto* ev = proc->handles.get_as<obmgr::EventObject>(
+        static_cast<obmgr::Handle>(handle),
+        obmgr::ObjectTag::Event,
+        obmgr::OB_RIGHT_WRITE
+    );
+    if (!ev) return -1;
+
+    obmgr::ob_reset(ev);
+    obmgr::ob_deref(ev);
     return 0;
 }

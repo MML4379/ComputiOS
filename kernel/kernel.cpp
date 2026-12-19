@@ -22,6 +22,7 @@
 #include <drivers/storage/ahci/ahci_register.hpp>
 #include <drivers/storage/ahci/ahci.hpp>
 #include <gfx/graphics.hpp>
+#include <gfx/boot_splash.hpp>
 #include <libk/memory.hpp>
 #include <proc/scheduler.hpp>
 #include <fs/vfs.hpp>
@@ -79,7 +80,7 @@ static void enable_sse() {
 extern "C" void kernel_main() {
     // 0. Enable SSE
     enable_sse();
-    
+
     // 1. CPU state
     gdt_init();
     idt_init();
@@ -96,6 +97,15 @@ extern "C" void kernel_main() {
     heap_init();
     kputs("CPOSKRNL: Memory Management System initialized.");
 
+    // 3b. Early Graphics + Boot Splash
+    auto* fb = reinterpret_cast<BootFramebuffer*>(FB_INFO_PHYS);
+    if (!gfx::init(reinterpret_cast<gfx::FramebufferInfo*>(FB_INFO_PHYS))) {
+        kputs("CPOS_GFX: Initialization failed!");
+        while (1) asm volatile("hlt");
+    }
+    boot_splash::init(gfx::get_lfb(), fb->width, fb->height, fb->pitch);
+    boot_splash::set_progress(15);
+
     // Object Manager Initialization
     obmgr::ob_init_namespace();
 
@@ -106,18 +116,21 @@ extern "C" void kernel_main() {
         outb(0x21, 0xF8);
         outb(0xA1, 0xEF);
     }
+    boot_splash::set_progress(30);
 
     // 5. Syscalls
     syscall_init();
     kputs("CPOSKRNL: Syscall interface initialized.");
-    
+
     // 6. Scheduler Init
     scheduler::init();
     kputs("CPOSKRNL: Scheduler Initialized.");
+    boot_splash::set_progress(45);
 
     // 7. Driver model
     kdm::kdm_init();
     serial_register_device();
+    gfx::register_device();
     kputs("CPOSKRNL: KDM initialized.");
 
     // INPUT DRIVER REGISTRATION
@@ -139,6 +152,7 @@ extern "C" void kernel_main() {
 
     kdm::kdm_bind_all();
     kputs("CPOSKRNL: KDM device/driver bind complete.");
+    boot_splash::set_progress(65);
 
     uint8_t sector0[512] = {};
     if (ahci::read_sectors(0, 0, 1, sector0)) {
@@ -149,6 +163,7 @@ extern "C" void kernel_main() {
         kputs("AHCI LBA0 read FAILED!");
     }
 
+    // 8. Filesystems
     vfs::init();
     if (!cpfs::mount(0, 2048, "1:/")) {
         kputs("CPOSKRNL: Failed to mount root volume '1:/'!");
@@ -156,16 +171,14 @@ extern "C" void kernel_main() {
     if (!fat32::mount(1, 0, "2:/")) {
         kputs("CPOSKRNL: No FAT32 volume found on disk 1");
     }
+    boot_splash::set_progress(85);
 
-    // 8. Graphics & Window Manager
-    if (!gfx::init((gfx::FramebufferInfo*)FB_INFO_PHYS)) {
-        kputs("CPOS_GFX: Initialization failed!");
-        while (1) asm volatile("hlt");
-    }
-    gfx::register_device();
-
+    // Userspace drivers + Login handoff
     kdm::kdm_bind_udm_drivers();
+    boot_splash::set_progress(95);
+
     elf::spawn("1:/cpos/system/login.elf");
+    boot_splash::set_progress(100);
 
     // 9. Interrupts on
     asm volatile("sti");

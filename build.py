@@ -540,13 +540,15 @@ def build_all() -> Path:
         f"-I{ROOT / 'common'}",
     ]
 
+    splash_logo_bmp = ASSETS_DIR / "icons" / "cpos-256.bmp"
     kernel_objs: list[Path] = []
     for asm_src in sorted(KERNEL_DIR.rglob("*.asm")):
         rel = asm_src.relative_to(KERNEL_DIR)
         obj = OBJ_DIR / f"{rel}.o"
         obj.parent.mkdir(parents=True, exist_ok=True)
-        if needs_rebuild(asm_src, obj):
-            run([nasm, "-f", "elf64", str(asm_src), "-o", str(obj)])
+        extra = [splash_logo_bmp] if asm_src.name == "boot_splash_logo.asm" else None
+        if needs_rebuild(asm_src, obj, extra_deps=extra):
+            run([nasm, "-f", "elf64", f"-I{ROOT}{os.sep}", str(asm_src), "-o", str(obj)])
         kernel_objs.append(obj)
 
     for cpp_src in sorted(KERNEL_DIR.rglob("*.cpp")):
@@ -686,7 +688,7 @@ def build_all() -> Path:
                 "cpos/system/fonts",
                 "cpos/system/cursors",
                 "cpos/wallpapers",
-                "cpos/icons"
+                "cpos/icons",
                 "users",
                 "apps",
             ],

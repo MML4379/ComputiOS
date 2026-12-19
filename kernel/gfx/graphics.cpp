@@ -143,6 +143,10 @@ namespace gfx {
         return true;
     }
 
+    uint32_t* get_lfb() {
+        return g_ready ? reinterpret_cast<uint32_t*>(g_lfb) : nullptr;
+    }
+
     uint32_t width() { return g_fb.width; }
     uint32_t height() { return g_fb.height; }
     uint32_t pitch() { return g_fb.pitch; }

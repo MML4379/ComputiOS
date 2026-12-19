@@ -3,7 +3,7 @@
 
 namespace {
     constexpr const char* OS_NAME = "ComputiOS";
-    constexpr const char* OS_VERSION = "Version 0.3.0 (x86_64)";
+    constexpr const char* OS_VERSION = "Version 0.3.1 (x86_64)";
     constexpr const char* LICENSE_STR = "MIT License";
     constexpr const char* GITHUB_URL = "https://github.com/MML4379/ComputiOS";
 

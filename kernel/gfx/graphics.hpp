@@ -33,6 +33,7 @@ namespace gfx {
     void register_device();
 
     // Hardware queries
+    uint32_t* get_lfb();
     uint32_t width();
     uint32_t height();
     uint32_t pitch();

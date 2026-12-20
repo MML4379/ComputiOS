@@ -1,5 +1,6 @@
 # ComputiOS
 Computer Operating System, something I work on in the free time I have.
+I started this in 2024 because it was always a passion of mine to build my own OS, and now that I know what I am doing, its been my passion project.
 I don't have any idea where the name (more so the "i" in ComputiOS) came from, but it clicks.
 
 [Website](https://computios.web.app)
@@ -7,43 +8,71 @@ I don't have any idea where the name (more so the "i" in ComputiOS) came from, b
 ## My goals for this OS
 I want this operating system to be able to play Crab Rave on YouTube, while rendering a nice looking UI. This goal is definitely more than ambitious, but I believe with enough time I can meet that goal. It will be a 64-bit OS, targeted towards real, modern hardware.
 
+You can see the roadmap at: [computios.web.app/#roadmap](https://computios.web.app/#roadmap)
+
 ## What I've built so far
-- A custom BIOS bootloader that sets up long mode, paging, VBE video, and loads the kernel.
-- A revised loader (`cposload`) that loads the kernel from the filesystem rather than just loading 33 sectors off the disk with `INT 0x13`
-- A 64-bit higher-half kernel with GDT, TSS, IDT, exception handling, COM1 serial logging, and a PIC tick system.
+- A custom BIOS bootloader (cposload) with a built-in mini CPFS driver to load the kernel from the filesystem.
+- A 64-bit higher-half kernel with GDT, TSS, IDT, exception handling, COM1 serial logging, and a APIC tick system.
 - Physical memory manager (E820-based), virtual memory manager (4 GiB identity map + per-process address spaces), and a 256 MiB kernel heap.
 - A device/driver manager (KDM) with PCI bus scanning that binds devices to drivers on boot.
 - An AHCI SATA DMA driver for reading and writing disks (`disk0`, etc.), plus PS/2 keyboard and mouse drivers.
-- A Virtual Filesystem (VFS) layer and **CPFS v2**, a custom journaling filesystem with real directory trees, block bitmaps, and a Write-Ahead Log (WAL) for atomic writes and crash replay.
+- A Virtual Filesystem (VFS) layer and CPFS v2, a custom journaling filesystem with real directory trees, block bitmaps, and a Write-Ahead Log (WAL) for atomic writes and crash replay.
 - An ELF64 loader that loads and runs user-space executables directly from disk.
 - A preemptive Ring 3 scheduler with process cleanup/reaping and address-space/SHM teardown on exit with thread support.
 - A `syscall`/`sysretq` interface with per-process file descriptors, filesystem ops (`open`, `read`, `write`, `close`, `mkdir`, `readdir`), process management (`spawn`, `wait`, `exit`, `yield`), userspace memory (`mmap`/`munmap`), Shared Memory (`shm_create`/`shm_map`), and message-passing IPC (`ipc_send`/`ipc_recv`).
-- A **Ring 3 Desktop Compositor** (`desktop.elf`) with dirty-rectangle rendering, shared-memory window blitting, Z-ordering, draggable windows, taskbar, launcher menu, and power controls.
-- A **First-Boot Profile Wizard & Login Manager** (`login.elf`) supporting multi-user profiles, optional hashed passwords, session persistence, and logging out/switching users.
-- Standalone Ring 3 apps (**Terminal** and **File Manager**) built on a shared userspace GUI toolkit.
+- A custom Desktop Compositor (`desktop.elf`) with dirty-rectangle rendering, shared-memory window blitting, Z-ordering, draggable windows, taskbar, launcher menu, and power controls.
+- A First-Boot Profile Wizard & Login Manager (`login.elf`) supporting multi-user profiles, optional hashed passwords, session persistence, and logging out/switching users.
+- Standalone Ring 3 apps (Terminal and File Manager) built on a shared userspace GUI toolkit.
 - Local APIC timer with I/O APIC.
 - A user-level driver model (capability-gated MMIO, port I/O, and IRQ-to-IPC forwarding).
-- Red screen of death (its very similar to the Windows BSOD in terms of its purpose, in fact it was inspired by the Windows Vista/7 BSOD).
+- Red screen of death (it's very similar to the Windows BSOD in terms of its purpose, in fact it was inspired by the Windows Vista/7 BSOD).
 - AC97 Driver
 - Very clean UI library
-- A start to libc
 - Settings App
 - TrueType fonts
 - Themes
-
-## Current Work In Progress
+- Full libc/c++ support
+- System monitor (sysmon.elf)
+- Symmetric Multiprocessing
 - Object Manager
 
-## What I'm planning to add in the future (in no particular order)
-- Session Manager
-- A fat32 driver
-- Finishing libc
-- More built-in userspace apps (`Notes`, `Settings`, etc.).
-- A USB HID driver for keyboards, mice, controllers, and such.
-- UEFI boot support (written myself, of course).
-- Network Interface Device drivers, TCP/IP, and HTTP/TLS support.
-- Audio/video encoding and decoding.
-- And more, as I think of things to add or get requests to add things.
+## Current Work In Progress
+- Finishing up some apps for v0.4.0 + clipboard
+- Expanding the usability of the terminal
+
+## What I'm planning to add in the future (in a loose order)
+- Clipboard
+- Window snap/minimize
+- Window resizing
+- UEFI Boot (GOP)
+- PCIe MSI/MSI-X
+- NVMe
+- xHCI USB 3.x
+- USB 2.0
+- Intel HDA
+- VirtIO-Net/e1000e/r8169 drivers
+- TCP/IP support
+- DHCP support
+- DNS support
+- CSPRNG entropy
+- RTC + NTP clock sync
+- TLS 1.3 support
+- HTTP/HTTPS support
+- Image decoding
+- FFmpeg
+- A/V Sync
+- DASH/HLS streaming
+- Bootable USB image
+- Real Hardware Support
+
+## Future Apps
+- Text Editor, Calculator
+- Device Manager, Revised File Manager, Sound/Storage Managers
+- Terminal Network Tools, App Downloader
+- Clock, Calendar, Docs Viewer
+- Media Player, Image Viewer, Screenshot tool
+- Installer, First Boot Setup
+- Web Browser, App Launcher
 
 ## How to build and run 
 

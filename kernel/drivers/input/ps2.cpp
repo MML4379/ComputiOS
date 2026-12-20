@@ -1,10 +1,13 @@
 #include "ps2.hpp"
 #include <kernel/libk/kprint.hpp>
+#include <kernel/libk/spinlock.hpp>
 #include <stdint.h>
 #include <stddef.h>
 #include <kernel/arch/x86_64/io.hpp>
 #include <kernel/drivers/kdm.hpp>
 #include <kernel/libk/string.hpp>
+#include <kernel/obmgr/namespace.hpp>
+#include <kernel/obmgr/wait.hpp>
 
 static bool match_ps2_controller(const kdm::Device* d) {
     return d && d->bus == kdm::BusType::PLATFORM && streq(d->name, "ps2");
@@ -15,19 +18,17 @@ static bool ps2_probe(kdm::Device*) {
     return true;
 }
 
-static void ps2_remove(kdm::Device*) { /* no-op */ }
+static void ps2_remove(kdm::Device*) {}
 
 namespace ps2 {
     static constexpr uint16_t DATA_PORT = 0x60;
     static constexpr uint16_t STATUS_PORT = 0x64;
     static constexpr uint16_t CMD_PORT = 0x64;
 
-    // status bits (read from 0x64)
     static constexpr uint8_t ST_OUT_FULL = 1 << 0;
     static constexpr uint8_t ST_IN_FULL = 1 << 1;
-    static constexpr uint8_t ST_AUX_DATA = 1 << 5; // 1 = mouse (aux)
+    static constexpr uint8_t ST_AUX_DATA = 1 << 5;
 
-    // Controller commands (write to 0x64)
     static constexpr uint8_t CMD_READ_CFG = 0x20;
     static constexpr uint8_t CMD_WRITE_CFG = 0x60;
     static constexpr uint8_t CMD_DISABLE_KB = 0xAD;
@@ -36,36 +37,41 @@ namespace ps2 {
     static constexpr uint8_t CMD_ENABLE_MOUSE = 0xA8;
     static constexpr uint8_t CMD_WRITE_AUX = 0xD4;
 
-    // Config byte bits (common)
     static constexpr uint8_t CFG_KB_IRQ = 1 << 0;
     static constexpr uint8_t CFG_AUX_IRQ = 1 << 1;
     static constexpr uint8_t CFG_TRANSLATE = 1 << 6;
 
-    // Tiny ring buffers for raw bytes from IRQs
     template<size_t N>
     struct Ring {
         uint8_t buf[N];
-        volatile size_t head = 0;
-        volatile size_t tail = 0;
+        size_t head = 0;
+        size_t tail = 0;
+
+        bool empty() const {
+            return head == tail;
+        }
 
         bool push(uint8_t val) {
             size_t next_head = (head + 1) % N;
-            if (next_head == tail) return false; // full
+            if (next_head == tail) return false;
             buf[head] = val;
             head = next_head;
             return true;
         }
 
         bool pop(uint8_t* out) {
-            if (head == tail) return false; // empty
+            if (head == tail) return false;
             *out = buf[tail];
             tail = (tail + 1) % N;
             return true;
         }
     };
 
+    static Spinlock g_ps2_lock;
     static Ring<256> kb_ring;
     static Ring<256> mouse_ring;
+    static obmgr::EventObject g_input_event;
+    static bool g_input_event_ready = false;
 
     static inline void io_wait() { outb(0x80, 0); }
 
@@ -84,7 +90,6 @@ namespace ps2 {
     }
 
     static void drain_output() {
-        // drain any pending bytes
         for (int i = 0; i < 32; ++i) {
             uint8_t st = inb(STATUS_PORT);
             if (!(st & ST_OUT_FULL)) break;
@@ -113,21 +118,22 @@ namespace ps2 {
     }
 
     bool kb_write(uint8_t data) {
+        ScopedIrqLock guard(g_ps2_lock);
         return write_data(data);
     }
 
     bool mouse_write(uint8_t data) {
+        ScopedIrqLock guard(g_ps2_lock);
         if (!write_cmd(CMD_WRITE_AUX)) return false;
         return write_data(data);
     }
 
     static bool expect_ack() {
-        // Devices should respond with 0xFA (ACK) (or 0xFE for resend)
         uint8_t b = 0;
         for (int tries = 0; tries < 3; ++tries) {
             if (!read_data(b)) return false;
-            if (b == 0xFA) return true; // ACK
-            if (b == 0xFE) return false; // RESEND (treat as fail for now)
+            if (b == 0xFA) return true;
+            if (b == 0xFE) return false;
         }
         return false;
     }
@@ -137,12 +143,21 @@ namespace ps2 {
         if (initialized) return;
         initialized = true;
 
-        // disable both ports while configuring
+        obmgr::ob_init_event(
+            &g_input_event,
+            "Input",
+            true,
+            false,
+            obmgr::OB_FLAG_STATIC | obmgr::OB_FLAG_PERMANENT
+        );
+        bool ev_ok = obmgr::ob_root_dir() && obmgr::ob_insert("\\Events\\Input", &g_input_event);
+        kprintf("PS2: \\Events\\Input registered=%d\n", ev_ok ? 1 : 0);
+        g_input_event_ready = ev_ok;
+
         write_cmd(CMD_DISABLE_KB);
         write_cmd(CMD_DISABLE_MOUSE);
         drain_output();
 
-        // Read config
         if (!write_cmd(CMD_READ_CFG)) {
             kputs("PS2: Failed to send READ_CFG command");
             return;
@@ -154,11 +169,9 @@ namespace ps2 {
             return;
         }
 
-        // Enable IRQs for kb and mouse, enable Set 2 -> Set 1 translation, enable both clocks
         cfg |= (CFG_KB_IRQ | CFG_AUX_IRQ | CFG_TRANSLATE);
         cfg &= ~((1 << 4) | (1 << 5));
 
-        // Write config
         if (!write_cmd(CMD_WRITE_CFG)) {
             kputs("PS2: Failed to send WRITE_CFG command");
             return;
@@ -168,43 +181,56 @@ namespace ps2 {
             return;
         }
 
-        // Enable ports
         write_cmd(CMD_ENABLE_KB);
         write_cmd(CMD_ENABLE_MOUSE);
 
-        // Enable mouse device streaming: 0xF6 = defaults, 0xF4 = enable reporting
-        (void)mouse_write(0xF6); (void)expect_ack();
-        (void)mouse_write(0xF4); (void)expect_ack();
+        (void)mouse_write(0xF6);
+        (void)expect_ack();
+        (void)mouse_write(0xF4);
+        (void)expect_ack();
 
-        // Drain any leftover bytes so edge-triggered IRQs can fire
         drain_output();
 
         kputs("PS2: Controller initialized");
     }
 
     void on_irq(uint8_t irq) {
-        // read status first so byte routing is correct
+        ScopedIrqLock guard(g_ps2_lock);
         uint8_t st = inb(STATUS_PORT);
-        if (!(st & ST_OUT_FULL)) return; // spurious
+        if (!(st & ST_OUT_FULL)) return;
 
         uint8_t data = inb(DATA_PORT);
 
-        // Route based on AUX bit primarily
+        bool pushed = false;
         if (st & ST_AUX_DATA) {
-            mouse_ring.push(data);
+            pushed = mouse_ring.push(data);
         } else {
-            kb_ring.push(data);
+            pushed = kb_ring.push(data);
+        }
+
+        if (pushed && g_input_event_ready) {
+            obmgr::ob_signal(&g_input_event);
         }
 
         (void)irq;
     }
 
     bool kb_try_read(uint8_t* out) {
-        return kb_ring.pop(out);
+        ScopedIrqLock guard(g_ps2_lock);
+        bool ok = kb_ring.pop(out);
+        if (g_input_event_ready && kb_ring.empty() && mouse_ring.empty()) {
+            obmgr::ob_reset(&g_input_event);
+        }
+        return ok;
     }
 
     bool mouse_try_read(uint8_t* out) {
-        return mouse_ring.pop(out);
+        ScopedIrqLock guard(g_ps2_lock);
+        bool ok = mouse_ring.pop(out);
+        if (g_input_event_ready && kb_ring.empty() && mouse_ring.empty()) {
+            obmgr::ob_reset(&g_input_event);
+        }
+        return ok;
     }
 
     static kdm::Driver g_ps2;

@@ -27,6 +27,19 @@ namespace scheduler {
         char path[128];
     };
 
+    struct ProcStatInfo {
+        uint32_t pid;
+        uint32_t parent_pid;
+        uint32_t thread_count;
+        uint32_t caps;
+        uint32_t handle_count;
+        uint8_t state;
+        uint8_t _pad[3];
+        uint64_t cpu_ticks;
+        uint64_t mem_bytes;
+        char name[32];
+    };
+
     struct Process {
         uint32_t pid;
         uint32_t parent_pid;
@@ -36,6 +49,7 @@ namespace scheduler {
         bool exiting;
         uint32_t live_threads;
         uint32_t thread_count;
+        uint64_t cpu_ticks;
         char name[32];
         uint64_t cr3;
         uint64_t mmap_next;
@@ -85,6 +99,9 @@ namespace scheduler {
     Process* current();
     Thread* current_thread();
     uint32_t current_tid();
+
+    int list_processes(ProcStatInfo* out, uint32_t max_procs);
+    int kill_process(int pid, int64_t status = -9);
 
     void exit_current(int64_t status = 0);
     int wait_pid(int pid, int64_t* out_status);

@@ -407,6 +407,57 @@ namespace vmm {
         pmm::free_frame(pml4_phys);
     }
 
+    uint64_t count_process_ram(uint64_t pml4_phys, uint64_t* out_private_bytes) {
+        pml4_phys &= ~0xFFFULL;
+        if (!pml4_phys) {
+            if (out_private_bytes) *out_private_bytes = 0;
+            return 0;
+        }
+
+        ScopedIrqLock guard(g_vmm_lock);
+        uint64_t* pml4 = phys_to_virt(pml4_phys);
+        uint64_t total_bytes = 0;
+        uint64_t private_bytes = 0;
+
+        for (int l4 = 1; l4 < 256; l4++) {
+            if (l4 == 3) continue; // Skip framebuffer / device MMIO mappings
+            if (!(pml4[l4] & PAGE_PRESENT)) continue;
+            bool is_private = (l4 != 4); // l4 == 4 is SHM_BASE (shared surfaces)
+
+            uint64_t* pdpt = phys_to_virt(pml4[l4] & ~0xFFFULL);
+            for (int l3 = 0; l3 < 512; l3++) {
+                if (!(pdpt[l3] & PAGE_PRESENT)) continue;
+                if (pdpt[l3] & PAGE_HUGE) {
+                    total_bytes += (1ULL << 30);
+                    if (is_private) private_bytes += (1ULL << 30);
+                    continue;
+                }
+
+                uint64_t* pd = phys_to_virt(pdpt[l3] & ~0xFFFULL);
+                for (int l2 = 0; l2 < 512; l2++) {
+                    if (!(pd[l2] & PAGE_PRESENT)) continue;
+                    if (pd[l2] & PAGE_HUGE) {
+                        total_bytes += (1ULL << 21);
+                        if (is_private) private_bytes += (1ULL << 21);
+                        continue;
+                    }
+
+                    uint64_t* pt = phys_to_virt(pd[l2] & ~0xFFFULL);
+                    uint64_t pt_pages = 0;
+                    for (int l1 = 0; l1 < 512; l1++) {
+                        if (pt[l1] & PAGE_PRESENT) pt_pages++;
+                    }
+                    uint64_t bytes = pt_pages * PAGE_SIZE;
+                    total_bytes += bytes;
+                    if (is_private) private_bytes += bytes;
+                }
+            }
+        }
+
+        if (out_private_bytes) *out_private_bytes = private_bytes;
+        return total_bytes;
+    }
+
     bool map_page_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags) {
         if ((virt & 0xFFF) != 0 || (phys & 0xFFF) != 0) return false;
 

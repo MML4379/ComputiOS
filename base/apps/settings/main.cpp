@@ -112,10 +112,15 @@ namespace {
     }
 
     void apply_theme(cpos::ui::ThemeMode m, cpos::ui::AccentColor a) {
-        g_mode   = m;
+        g_mode = m;
         g_accent = a;
-        g_pal    = cpos::ui::make_palette(g_mode, g_accent);
+        g_pal = cpos::ui::make_palette(g_mode, g_accent);
         if (cpos::ui::save_appearance(g_mode, g_accent)) {
+            cpos::sys::IpcMessage tm{};
+            tm.type = cpos::sys::MSG_THEME_CHANGED;
+            tm.a0 = static_cast<uint64_t>(g_mode);
+            tm.a1 = static_cast<uint64_t>(g_accent);
+            cpos::sys::ipc_send(cpos::sys::IPC_COMPOSITOR, &tm);
             cpos::gui::str_copy(g_status, "Saved appearance to 1:/cpos/system/theme.cfg.", sizeof(g_status));
         } else {
             cpos::gui::str_copy(g_status, "Failed to write theme.cfg.", sizeof(g_status));
@@ -477,6 +482,14 @@ int main() {
             break;
         }
 
+        if (msg.type == cpos::sys::MSG_THEME_CHANGED) {
+            g_mode = static_cast<cpos::ui::ThemeMode>(msg.a0);
+            g_accent = static_cast<cpos::ui::AccentColor>(msg.a1);
+            g_pal = cpos::ui::make_palette(g_mode, g_accent);
+            render(win, font);
+            continue;
+        }
+
         if (msg.type == cpos::sys::MSG_KEY_EVENT) {
             uint32_t code = (uint32_t)msg.a0;
             bool pressed  = (msg.a1 == 1);
@@ -560,7 +573,7 @@ int main() {
                 render(win, font);
             } else if (g_tab == Tab::StorageSystem) {
                 if (hit(lx, ly, cx + cw - 126, 322, 110, 28)) {
-                    cpos::sys::spawn("1:/apps/ComputiOS/About/about.elf");
+                    cpos::sys::spawn("1:/cpos/system/about.elf");
                 }
             } else if (g_tab == Tab::PowerAudio) {
                 if (hit(lx, ly, cx + 170, 104, 140, 32)) {

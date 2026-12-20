@@ -64,6 +64,10 @@ enum SYSCALL_NUMBER : uint64_t {
     SYS_IPC_PORT_SEND = 56,
     SYS_IPC_PORT_RECV = 57,
     SYS_IPC_INBOX_HANDLE = 58,
+    SYS_CPU_STATS = 59,
+    SYS_PROC_LIST = 60,
+    SYS_KILL = 61,
+    SYS_MEM_STATS = 62,
     SYS_MAX
 };
 

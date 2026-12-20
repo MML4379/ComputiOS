@@ -145,6 +145,10 @@ namespace obmgr {
         scheduler::Thread* cur = scheduler::current_thread();
         if (!cur) return WAIT_ERROR;
 
+        if (cur->proc && cur->proc->exiting) {
+            scheduler::exit_current_thread(cur->proc->exit_code);
+        }
+
         for (uint32_t i = 0; i < count; i++) {
             if (!objs[i] || objs[i]->wait.type == WaitType::None) return WAIT_ERROR;
         }

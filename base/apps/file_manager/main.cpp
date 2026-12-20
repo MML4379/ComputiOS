@@ -348,6 +348,14 @@ int main() {
     while (cpos::sys::ipc_recv(&msg, true) > 0) {
         if (msg.type == cpos::sys::MSG_WIN_CLOSE) break;
 
+        if (msg.type == cpos::sys::MSG_THEME_CHANGED) {
+            mode = static_cast<cpos::ui::ThemeMode>(msg.a0);
+            accent = static_cast<cpos::ui::AccentColor>(msg.a1);
+            pal = cpos::ui::make_palette(mode, accent);
+            render(win, font, pal);
+            continue;
+        }
+
         if (msg.type == cpos::sys::MSG_MOUSE_EVENT && msg.a3 == 1) {
             int32_t lx = (int32_t)msg.a0;
             int32_t ly = (int32_t)msg.a1;

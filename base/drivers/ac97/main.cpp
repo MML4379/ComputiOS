@@ -352,35 +352,32 @@ int main() {
 
     cpos::sys::IpcMessage msg{};
     for (;;) {
-        int64_t r = cpos::sys::ipc_recv(&msg, false);
-        if (r > 0) {
-            if (msg.type == audio::MSG_TONE) {
-                if (!g_muted && g_volume > 0) {
-                    play_tone((uint32_t)msg.a0, (uint32_t)msg.a1);
-                }
-            } else if (msg.type == audio::MSG_PLAY_SHM) {
-                const int16_t* ptr = map_shm_cached(msg.a0);
-                if (ptr && msg.a1 >= 4) {
-                    queue_pcm_frames(ptr, (uint32_t)(msg.a1 / 4));
-                }
-            } else if (msg.type == audio::MSG_SET_VOLUME) {
-                int32_t v = (int32_t)msg.a0;
-                if (v < 0) v = 0;
-                if (v > 100) v = 100;
-                g_volume = v;
-                apply_mixer_volume();
-            } else if (msg.type == audio::MSG_SET_MUTE) {
-                g_muted = (msg.a0 != 0);
-                apply_mixer_volume();
-            } else if (msg.type == audio::MSG_PING) {
-                cpos::sys::IpcMessage rep{};
-                rep.type = audio::MSG_PONG;
-                rep.a0 = (uint64_t)g_volume;
-                rep.a1 = g_muted ? 1ULL : 0ULL;
-                cpos::sys::ipc_send(msg.sender_pid, &rep);
+        int64_t r = cpos::sys::ipc_recv(&msg, true);
+        if (r <= 0) continue;
+        if (msg.type == audio::MSG_TONE) {
+            if (!g_muted && g_volume > 0) {
+                play_tone((uint32_t)msg.a0, (uint32_t)msg.a1);
             }
-        } else {
-            yield_cpu();
+        } else if (msg.type == audio::MSG_PLAY_SHM) {
+            const int16_t* ptr = map_shm_cached(msg.a0);
+            if (ptr && msg.a1 >= 4) {
+                queue_pcm_frames(ptr, (uint32_t)(msg.a1 / 4));
+            }
+        } else if (msg.type == audio::MSG_SET_VOLUME) {
+            int32_t v = (int32_t)msg.a0;
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            g_volume = v;
+            apply_mixer_volume();
+        } else if (msg.type == audio::MSG_SET_MUTE) {
+            g_muted = (msg.a0 != 0);
+            apply_mixer_volume();
+        } else if (msg.type == audio::MSG_PING) {
+            cpos::sys::IpcMessage rep{};
+            rep.type = audio::MSG_PONG;
+            rep.a0 = (uint64_t)g_volume;
+            rep.a1 = g_muted ? 1ULL : 0ULL;
+            cpos::sys::ipc_send(msg.sender_pid, &rep);
         }
     }
     return 0;

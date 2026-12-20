@@ -60,6 +60,10 @@ extern "C" int64_t sys_ipc_port_create(uint64_t, uint64_t, uint64_t, uint64_t, u
 extern "C" int64_t sys_ipc_port_send(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" int64_t sys_ipc_port_recv(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" int64_t sys_ipc_inbox_handle(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_cpu_stats(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_proc_list(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_kill(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_mem_stats(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -120,7 +124,11 @@ static syscall_fn table[SYS_MAX] = {
     sys_ipc_port_create,
     sys_ipc_port_send,
     sys_ipc_port_recv,
-    sys_ipc_inbox_handle
+    sys_ipc_inbox_handle,
+    sys_cpu_stats,
+    sys_proc_list,
+    sys_kill,
+    sys_mem_stats
 };
 
 extern "C" int64_t syscall_dispatch(uint64_t num, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {

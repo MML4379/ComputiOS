@@ -587,9 +587,9 @@ namespace {
             n++;
         };
 
-        add_entry("File Manager", "1:/apps/ComputiOS/FileManager/fm.elf");
-        add_entry("Terminal", "1:/apps/ComputiOS/Terminal/terminal.elf");
-        add_entry("Settings", "1:/apps/ComputiOS/Settings/settings.elf");
+        add_entry("File Manager", "1:/cpos/fm.elf");
+        add_entry("Terminal", "1:/cpos/system/terminal.elf");
+        add_entry("Settings", "1:/cpos/system/settings.elf");
 
         for (int i = 0; i < max_wins; i++) {
             if (!wins[i].used) continue;
@@ -1082,6 +1082,16 @@ int main() {
 
     uint32_t poll_ticks = 0;
     uint32_t sec_ticks = 0;
+    int64_t inbox_h = cpos::sys::ipc_inbox_handle();
+    int64_t input_h = cpos::sys::ob_open("\\Events\\Input", cpos::sys::OB_RIGHT_READ);
+    uint32_t wait_handles[2] = {};
+    uint32_t wait_count = 0;
+    if (inbox_h > 0) wait_handles[wait_count++] = static_cast<uint32_t>(inbox_h);
+    if (input_h > 0) wait_handles[wait_count++] = static_cast<uint32_t>(input_h);
+
+    uint64_t last_poll_ms = cpos::sys::uptime_ms();
+    uint64_t last_sec_ms = last_poll_ms;
+    uint64_t last_win_check_ms = last_poll_ms;
     bool dirty = false;
     int32_t dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
 
@@ -1155,26 +1165,50 @@ int main() {
                     }
                 }
             } else if (msg.type == audio::MSG_PONG) {
-             bool was_online = audio.online;
-             int32_t new_vol = iclamp((int32_t)msg.a0, 0, 100);
-             bool new_muted = (msg.a1 != 0);
-             audio.online = true;
-             audio.missed_pings = 0;
+                bool was_online = audio.online;
+                int32_t new_vol = iclamp((int32_t)msg.a0, 0, 100);
+                bool new_muted = (msg.a1 != 0);
+                audio.online = true;
+                audio.missed_pings = 0;
 
-             bool changed = !was_online;
-             if (!vol_dragging) {
-                 if (audio.volume != new_vol) { audio.volume = new_vol; changed = true; }
-                 if (audio.muted != new_muted) { audio.muted = new_muted; changed = true; }
-             }
-             if (changed) {
-                 mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                 if (vol_open) {
-                     int32_t vbx = (cv.w - clk_btn_w - 6) - VOL_BTN_W - 6;
-                     int32_t vx = iclamp(vbx + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
-                     mark_dirty(vx - 6, TOP_BAR_H, VOL_FLY_W + 20, VOL_FLY_H + 26);
-                 }
-             }
-         }
+                bool changed = !was_online;
+                if (!vol_dragging) {
+                    if (audio.volume != new_vol) { audio.volume = new_vol; changed = true; }
+                    if (audio.muted != new_muted) { audio.muted = new_muted; changed = true; }
+                }
+                if (changed) {
+                    mark_dirty(0, 0, cv.w, TOP_BAR_H);
+                    if (vol_open) {
+                        int32_t vbx = (cv.w - clk_btn_w - 6) - VOL_BTN_W - 6;
+                        int32_t vx = iclamp(vbx + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
+                        mark_dirty(vx - 6, TOP_BAR_H, VOL_FLY_W + 20, VOL_FLY_H + 26);
+                    }
+                }
+            } else if (msg.type == cpos::sys::MSG_THEME_CHANGED) {
+                cpos::ui::load_appearance(&mode, &accent);
+                pal = cpos::ui::make_palette(mode, accent);
+                build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, wall_bmp);
+                mark_all();
+
+                cpos::sys::IpcMessage bcast{};
+                bcast.type = cpos::sys::MSG_THEME_CHANGED;
+                bcast.a0 = static_cast<uint64_t>(mode);
+                bcast.a1 = static_cast<uint64_t>(accent);
+
+                uint32_t notified[MAX_WINDOWS] = {};
+                int notified_cnt = 0;
+                for (int i = 0; i < MAX_WINDOWS; i++) {
+                    if (!wins[i].used || wins[i].owner_pid == msg.sender_pid) continue;
+                    bool dup = false;
+                    for (int k = 0; k < notified_cnt; k++) {
+                        if (notified[k] == wins[i].owner_pid) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        notified[notified_cnt++] = wins[i].owner_pid;
+                        cpos::sys::ipc_send(wins[i].owner_pid, &bcast);
+                    }
+                }
+            }
         }
 
         cpos::sys::InputEvent ev{};
@@ -1379,16 +1413,19 @@ int main() {
                     if (menu_open) {
                         if (hit(mx, my, MENU_X, MENU_Y, MENU_W, MENU_H)) {
                             if (hit(mx, my, MENU_X + 12, MENU_Y + 48, 58, 58)) {
-                                cpos::sys::spawn("1:/apps/ComputiOS/FileManager/fm.elf");
+                                cpos::sys::spawn("1:/cpos/fm.elf");
                                 menu_open = power_open = false;
                             } else if (hit(mx, my, MENU_X + 78, MENU_Y + 48, 58, 58)) {
-                                cpos::sys::spawn("1:/apps/ComputiOS/Terminal/terminal.elf");
+                                cpos::sys::spawn("1:/cpos/system/terminal.elf");
                                 menu_open = power_open = false;
                             } else if (hit(mx, my, MENU_X + 144, MENU_Y + 48, 58, 58)) {
-                                cpos::sys::spawn("1:/apps/ComputiOS/Settings/settings.elf");
+                                cpos::sys::spawn("1:/cpos/system/settings.elf");
                                 menu_open = power_open = false;
                             } else if (hit(mx, my, MENU_X + 210, MENU_Y + 48, 58, 58)) {
-                                cpos::sys::spawn("1:/apps/ComputiOS/About/about.elf");
+                                cpos::sys::spawn("1:/cpos/system/about.elf");
+                                menu_open = power_open = false;
+                            } else if (hit(mx, my, MENU_X + 12, MENU_Y + 114, 58, 58)) {
+                                cpos::sys::spawn("1:/cpos/system/sysmon.elf");
                                 menu_open = power_open = false;
                             } else if (hit(mx, my, MENU_X, MENU_Y + MENU_H - 40, MENU_W, 40)) {
                                 power_open = !power_open;
@@ -1525,6 +1562,114 @@ int main() {
                     }
                 }
             }
+        }
+
+        uint64_t now_ms = cpos::sys::uptime_ms();
+
+        if (cal_open && (now_ms - last_sec_ms >= 250)) {
+            last_sec_ms = now_ms;
+            cpos::sys::get_time(&rtc);
+            if (rtc.second != last_second || rtc.minute != last_minute) {
+                last_second = rtc.second;
+                if (rtc.minute != last_minute) {
+                    last_minute = rtc.minute;
+                    mark_dirty(cv.w - 220, 0, 220, TOP_BAR_H);
+                }
+                int32_t cal_x = cv.w - CAL_W - 6;
+                int32_t cal_y = TOP_BAR_H + 6;
+                mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
+            }
+        }
+
+        if (z_count > 0 && (now_ms - last_win_check_ms >= 500)) {
+            last_win_check_ms = now_ms;
+            cpos::sys::ProcInfo plist[32]{};
+            int64_t pcnt = cpos::sys::proc_list(plist, 32);
+            if (pcnt > 0) {
+                bool closed_any = false;
+                for (int i = 0; i < MAX_WINDOWS; i++) {
+                    if (!wins[i].used) continue;
+                    bool alive = false;
+                    for (int64_t k = 0; k < pcnt; k++) {
+                        if (plist[k].pid == wins[i].owner_pid) {
+                            alive = true;
+                            break;
+                        }
+                    }
+                    if (!alive) {
+                        close_window(i, false);
+                        closed_any = true;
+                    }
+                }
+                if (closed_any) mark_all();
+            }
+        }
+
+        if (now_ms - last_poll_ms >= 1000) {
+            last_poll_ms = now_ms;
+            cpos::sys::get_time(&rtc);
+
+            int32_t new_tz = tz_minutes;
+            bool new_24h = use_24h;
+            cpos::ui::load_time_config(&new_tz, &new_24h);
+            if (new_tz != tz_minutes || new_24h != use_24h || rtc.minute != last_minute) {
+                tz_minutes = new_tz;
+                use_24h = new_24h;
+                last_minute = rtc.minute;
+                last_second = rtc.second;
+                mark_dirty(cv.w - 220, 0, 220, TOP_BAR_H);
+                if (cal_open) {
+                    int32_t cal_x = cv.w - CAL_W - 6;
+                    int32_t cal_y = TOP_BAR_H + 6;
+                    mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
+                }
+            }
+
+            cpos::sys::FbInfo cur_fb{};
+            if (cpos::sys::fb_info(&cur_fb) == 0 &&
+                ((int32_t)cur_fb.width != cv.w || (int32_t)cur_fb.height != cv.h)) {
+                int32_t new_stride = (cur_fb.pitch >= cur_fb.width * 4)
+                                     ? (int32_t)(cur_fb.pitch / 4) : (int32_t)cur_fb.width;
+                uint64_t new_bytes = (uint64_t)new_stride * cur_fb.height * 4ULL;
+                auto* new_back = static_cast<uint32_t*>(cpos::sys::mmap(new_bytes));
+                auto* new_wall = static_cast<uint32_t*>(cpos::sys::mmap(new_bytes));
+                if (new_back && new_wall) {
+                    cpos::sys::munmap(back, back_bytes);
+                    cpos::sys::munmap(wall_buf, back_bytes);
+                    back = new_back;
+                    wall_buf = new_wall;
+                    back_bytes = new_bytes;
+                    cv = { back, (int32_t)cur_fb.width, (int32_t)cur_fb.height, new_stride };
+                    alloc_blur_buffers(blur, cv.w, cv.h);
+                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, wall_bmp);
+                    if (mx >= cv.w) mx = cv.w - 1;
+                    if (my >= cv.h) my = cv.h - 1;
+                    mark_all();
+                } else {
+                    if (new_back) cpos::sys::munmap(new_back, new_bytes);
+                    if (new_wall) cpos::sys::munmap(new_wall, new_bytes);
+                }
+            }
+
+            if (audio_poll(audio)) {
+                mark_dirty(0, 0, cv.w, TOP_BAR_H);
+                if (vol_open) {
+                    int32_t clk_btn_x = cv.w - clk_btn_w - 6;
+                    int32_t vol_btn_x = clk_btn_x - VOL_BTN_W - 6;
+                    int32_t vol_x = iclamp(vol_btn_x + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
+                    mark_dirty(vol_x - 6, TOP_BAR_H, VOL_FLY_W + 20, VOL_FLY_H + 26);
+                }
+            }
+        }
+
+        if (!dirty) {
+            if (inbox_h > 0 && input_h > 0) {
+                uint64_t timeout = cal_open ? 200ULL : 500ULL;
+                cpos::sys::wait_any(wait_handles, 2, timeout);
+            } else {
+                cpos::sys::yield();
+            }
+            continue;
         }
 
         // Fast RTC-only check while calendar flyout is open so seconds tick smoothly
@@ -1899,6 +2044,20 @@ int main() {
                 int32_t tw = cpos::ui::measure_label(font_ptr, tiles[t].tag, 12.0f, 1);
                 draw_chrome_label(tx + (58 - tw) / 2, ty + 39,
                                   tiles[t].tag, hov ? 0xFFFFFFu : chrome_fg, 12.0f, 1, hov);
+            }
+
+            {
+                int32_t tx = MENU_X + 12;
+                int32_t ty = MENU_Y + 114;
+                bool hov = hit(mx, my, tx, ty, 58, 58);
+                if (hov) {
+                    draw_aero_pill(cv, tx, ty, 58, 58, act_top, act_mid, act_bot, act_bdr, 215, 7);
+                } else {
+                    draw_aero_pill(cv, tx, ty, 58, 58, idle_top, idle_mid, idle_bot, idle_bdr, 120, 7);
+                }
+                draw_aero_pill(cv, tx + 13, ty + 8, 32, 26, 0x7CF2E8, 0x1DA8A0, 0x106B68, 0xC8FFF8, 235, 5);
+                int32_t tw = cpos::ui::measure_label(font_ptr, "MON", 12.0f, 1);
+                draw_chrome_label(tx + (58 - tw) / 2, ty + 39, "MON", hov ? 0xFFFFFFu : chrome_fg, 12.0f, 1, hov);
             }
 
             if (power_open) {

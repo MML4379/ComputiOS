@@ -34,5 +34,6 @@ namespace vmm {
 
     uint64_t create_address_space();
     void destroy_address_space(uint64_t pml4_phys);
+    uint64_t count_process_ram(uint64_t pml4_phys, uint64_t* out_private_bytes = nullptr);
     bool map_page_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
 }

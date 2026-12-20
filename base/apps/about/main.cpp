@@ -90,40 +90,47 @@ int main() {
         append_str(res_str, p, sizeof(res_str), " (32-bit)");
     }
 
-    auto& cv = win.surface;
-    cv.clear(pal.win_bg);
+    auto render = [&]() {
+        auto& cv = win.surface;
+        cv.clear(pal.win_bg);
 
-    // Top accent banner
-    cv.fill_rect(0, 0, WIN_W, 74, pal.accent_primary);
-    cpos::ui::draw_label(cv, font, 20, 14, OS_NAME, pal.accent_text, 20.0f, 2);
-    cpos::ui::draw_label(cv, font, 20, 44, OS_VERSION, pal.accent_text, 13.0f, 1);
+        cv.fill_rect(0, 0, WIN_W, 74, pal.accent_primary);
+        cpos::ui::draw_label(cv, font, 20, 14, OS_NAME, pal.accent_text, 20.0f, 2);
+        cpos::ui::draw_label(cv, font, 20, 44, OS_VERSION, pal.accent_text, 13.0f, 1);
 
-    // System info card
-    cpos::ui::draw_card(cv, font, pal, 16, 88, WIN_W - 32, 142, "System Specifications");
+        cpos::ui::draw_card(cv, font, pal, 16, 88, WIN_W - 32, 142, "System Specifications");
 
-    auto spec_row = [&](int32_t y, const char* label, const char* val, bool link = false) {
-        cpos::ui::draw_label(cv, font, 28, y, label, pal.text_secondary, 13.0f, 1);
-        uint32_t col = link ? pal.accent_primary : pal.text_primary;
-        cpos::ui::draw_label(cv, font, 124, y, val, col, 13.0f, 1);
+        auto spec_row = [&](int32_t y, const char* label, const char* val, bool link = false) {
+            cpos::ui::draw_label(cv, font, 28, y, label, pal.text_secondary, 13.0f, 1);
+            uint32_t col = link ? pal.accent_primary : pal.text_primary;
+            cpos::ui::draw_label(cv, font, 124, y, val, col, 13.0f, 1);
+        };
+
+        spec_row(128, "CPU:", cpu);
+        spec_row(148, "Memory:", mem_str);
+        spec_row(168, "Display:", res_str);
+        spec_row(188, "File System:", "CPFS v2");
+        spec_row(208, "User:", user);
+
+        cpos::ui::draw_card(cv, font, pal, 16, 242, WIN_W - 32, 82, "Project & License");
+        spec_row(282, "License:", LICENSE_STR);
+        spec_row(302, "GitHub:", GITHUB_URL, true);
+
+        win.present();
     };
 
-    spec_row(128, "CPU:", cpu);
-    spec_row(148, "Memory:", mem_str);
-    spec_row(168, "Display:", res_str);
-    spec_row(188, "File System:", "CPFS v2");
-    spec_row(208, "User:", user);
-
-    // License & project card
-    cpos::ui::draw_card(cv, font, pal, 16, 242, WIN_W - 32, 82, "Project & License");
-    spec_row(282, "License:", LICENSE_STR);
-    spec_row(302, "GitHub:", GITHUB_URL, true);
-
-    win.present();
+    render();
 
     cpos::sys::IpcMessage msg{};
     while (cpos::sys::ipc_recv(&msg, true) > 0) {
         if (msg.type == cpos::sys::MSG_WIN_CLOSE && msg.a0 == win.win_id) {
             break;
+        }
+        if (msg.type == cpos::sys::MSG_THEME_CHANGED) {
+            mode = static_cast<cpos::ui::ThemeMode>(msg.a0);
+            accent = static_cast<cpos::ui::AccentColor>(msg.a1);
+            pal = cpos::ui::make_palette(mode, accent);
+            render();
         }
     }
     return 0;

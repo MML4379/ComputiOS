@@ -311,6 +311,17 @@ namespace ipc {
         if (!name || !name[0]) return;
         remove_port_ob(name);
     }
+
+    uint64_t total_shm_bytes() {
+        ScopedIrqLock guard(g_shm_lock);
+        uint64_t pages = 0;
+        for (int i = 1; i < MAX_SHM_OBJECTS; i++) {
+            if (g_shms[i].used) {
+                pages += g_shms[i].page_count;
+            }
+        }
+        return pages * PAGE_SIZE;
+    }
 }
 
 extern "C" int64_t sys_shm_create(uint64_t size, uint64_t, uint64_t, uint64_t, uint64_t) {

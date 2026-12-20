@@ -60,6 +60,12 @@ namespace cpos::sys {
     constexpr uint64_t SYS_IPC_PORT_SEND = 56;
     constexpr uint64_t SYS_IPC_PORT_RECV = 57;
     constexpr uint64_t SYS_IPC_INBOX_HANDLE = 58;
+    constexpr uint64_t SYS_CPU_STATS = 59;
+    constexpr uint64_t SYS_PROC_LIST = 60;
+    constexpr uint64_t SYS_KILL = 61;
+    constexpr uint64_t SYS_MEM_STATS = 62;
+
+    constexpr uint32_t PROC_CAP_DRIVER = 1u << 0;
 
     constexpr uint16_t OB_TAG_EVENT = 8;
 
@@ -172,7 +178,8 @@ namespace cpos::sys {
         MSG_WIN_PRESENT = 3,
         MSG_WIN_CLOSE = 4,
         MSG_KEY_EVENT = 5,
-        MSG_MOUSE_EVENT = 6
+        MSG_MOUSE_EVENT = 6,
+        MSG_THEME_CHANGED = 7
     };
 
     inline int64_t fb_info(FbInfo* out) {
@@ -600,6 +607,51 @@ namespace cpos::sys {
         int64_t ret;
         asm volatile("syscall" : "=a"(ret) : "a"(SYS_IPC_INBOX_HANDLE) : "rcx", "r11", "memory");
         return ret;
+    }
+
+    struct CpuStat {
+        uint32_t cpu_id;
+        uint32_t lapic_id;
+        uint32_t online;
+        uint32_t _pad;
+        uint64_t total_ticks;
+        uint64_t idle_ticks;
+    };
+
+    struct ProcInfo {
+        uint32_t pid;
+        uint32_t parent_pid;
+        uint32_t thread_count;
+        uint32_t caps;
+        uint32_t handle_count;
+        uint8_t state;
+        uint8_t _pad[3];
+        uint64_t cpu_ticks;
+        uint64_t mem_bytes;
+        char name[32];
+    };
+
+    struct MemStats {
+        uint64_t total_ram;
+        uint64_t managed_frames;
+        uint64_t free_frames;
+        uint64_t frame_size;
+    };
+
+    inline int64_t cpu_stats(CpuStat* out, uint32_t max_cpus) {
+        return syscall2(SYS_CPU_STATS, reinterpret_cast<uint64_t>(out), max_cpus);
+    }
+
+    inline int64_t proc_list(ProcInfo* out, uint32_t max_procs) {
+        return syscall2(SYS_PROC_LIST, reinterpret_cast<uint64_t>(out), max_procs);
+    }
+
+    inline int64_t kill(uint32_t pid, int64_t status = -9) {
+        return syscall2(SYS_KILL, pid, static_cast<uint64_t>(status));
+    }
+
+    inline int64_t mem_stats(MemStats* out) {
+        return syscall2(SYS_MEM_STATS, reinterpret_cast<uint64_t>(out), 0);
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

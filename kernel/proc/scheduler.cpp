@@ -83,6 +83,7 @@ namespace scheduler {
         p.exiting = false;
         p.live_threads = 0;
         p.thread_count = 0;
+        p.cpu_ticks = 0;
         memset(p.name, 0, sizeof(p.name));
         p.cr3 = 0;
         p.mmap_next = 0;
@@ -519,6 +520,8 @@ namespace scheduler {
             cpu->total_ticks++;
             if (cur->is_idle) {
                 cpu->idle_ticks++;
+            } else if (cur->proc) {
+                __atomic_add_fetch(&cur->proc->cpu_ticks, 1ULL, __ATOMIC_RELAXED);
             }
         }
 
@@ -699,6 +702,147 @@ namespace scheduler {
     uint32_t current_tid() {
         Thread* t = current_thread();
         return t ? t->tid : 0;
+    }
+
+    int list_processes(ProcStatInfo* out, uint32_t max_procs) {
+        if (!out || max_procs == 0) return -1;
+
+        ScopedIrqLock guard(g_sched_lock);
+        uint32_t n = 0;
+        int kernel_slot = -1;
+        uint64_t user_private_sum = 0;
+
+        for (int i = 0; i < MAX_PROCS && n < max_procs; i++) {
+            const Process& p = g_procs[i];
+            if (p.state == State::UNUSED || p.state == State::DEAD || p.state == State::REAPING) continue;
+
+            ProcStatInfo& dst = out[n];
+            dst.pid = p.pid;
+            dst.parent_pid = p.parent_pid;
+            dst.thread_count = p.live_threads;
+            dst.caps = p.caps;
+            dst.handle_count = __atomic_load_n(&p.handles.count, __ATOMIC_RELAXED);
+            dst.state = static_cast<uint8_t>(p.state);
+            dst._pad[0] = 0;
+            dst._pad[1] = 0;
+            dst._pad[2] = 0;
+            dst.cpu_ticks = __atomic_load_n(&p.cpu_ticks, __ATOMIC_RELAXED);
+
+            if (p.pid == 0) {
+                dst.mem_bytes = 0;
+                kernel_slot = static_cast<int>(n);
+            } else {
+                uint64_t priv = 0;
+                dst.mem_bytes = vmm::count_process_ram(p.cr3, &priv);
+                user_private_sum += priv;
+            }
+
+            memcpy(dst.name, p.name, sizeof(dst.name));
+            dst.name[31] = '\0';
+            n++;
+        }
+
+        if (kernel_slot >= 0) {
+            uint64_t total_f = pmm::total_frames();
+            uint64_t free_f = pmm::free_frames();
+            uint64_t alloc_bytes = (total_f > free_f) ? ((total_f - free_f) * 4096ULL) : 0;
+            uint64_t user_unique = user_private_sum + ipc::total_shm_bytes();
+            out[kernel_slot].mem_bytes = (alloc_bytes > user_unique) ? (alloc_bytes - user_unique) : 0;
+        }
+
+        return static_cast<int>(n);
+    }
+
+    int kill_process(int pid, int64_t status) {
+        if (pid <= 0 || pid >= MAX_PROCS) return -1;
+
+        Process* cur_proc = current();
+        if (cur_proc && cur_proc->pid == static_cast<uint32_t>(pid)) {
+            exit_current(status);
+            return 0;
+        }
+
+        obmgr::ProcessObject* proc_to_signal = nullptr;
+        obmgr::ThreadObject* threads_to_signal[MAX_THREADS];
+        int sig_count = 0;
+        bool woke_blocked = false;
+        bool need_ipi = false;
+
+        {
+            ScopedIrqLock guard(g_sched_lock);
+            Process& proc = g_procs[pid];
+            if (proc.state == State::UNUSED || proc.state == State::DEAD || proc.state == State::REAPING) {
+                return -1;
+            }
+
+            if (!proc.exiting) {
+                proc.exiting = true;
+                proc.exit_code = status;
+
+                g_proc_exited[proc.pid].valid = true;
+                g_proc_exited[proc.pid].owner_id = proc.parent_pid;
+                g_proc_exited[proc.pid].exit_code = status;
+
+                for (int i = 1; i < MAX_PROCS; i++) {
+                    if (g_procs[i].state != State::UNUSED && g_procs[i].parent_pid == proc.pid) {
+                        g_procs[i].parent_pid = 0;
+                    }
+                }
+            }
+
+            uint32_t remaining = 0;
+            for (int i = 1; i < MAX_THREADS; i++) {
+                Thread& t = g_threads[i];
+                if (t.state == State::UNUSED || t.pid != proc.pid || t.state == State::DEAD) continue;
+
+                if (t.state == State::BLOCKED) {
+                    if (t.wake_deadline_ms != 0) {
+                        t.wake_deadline_ms = 0;
+                        __atomic_sub_fetch(&g_timed_waiter_count, 1u, __ATOMIC_RELAXED);
+                    }
+                    t.state = State::READY;
+                    woke_blocked = true;
+                    remaining++;
+                } else {
+                    if (t.running_cpu >= 0) need_ipi = true;
+                    t.exit_code = status;
+                    t.state = State::DEAD;
+                    g_thread_exited[i].valid = true;
+                    g_thread_exited[i].owner_id = proc.pid;
+                    g_thread_exited[i].exit_code = status;
+                    if (t.ob_thread && sig_count < MAX_THREADS) {
+                        obmgr::ob_ref(t.ob_thread);
+                        threads_to_signal[sig_count++] = t.ob_thread;
+                    }
+                }
+            }
+
+            proc.live_threads = remaining;
+            if (remaining == 0) {
+                proc.state = State::DEAD;
+                if (proc.ob_proc) {
+                    obmgr::ob_ref(proc.ob_proc);
+                    proc_to_signal = proc.ob_proc;
+                }
+            }
+        }
+
+        for (int i = 0; i < sig_count; i++) {
+            obmgr::ob_signal(threads_to_signal[i]);
+            obmgr::ob_deref(threads_to_signal[i]);
+        }
+        if (proc_to_signal) {
+            obmgr::ob_signal(proc_to_signal);
+            obmgr::ob_deref(proc_to_signal);
+        }
+        if (need_ipi && apic::enabled()) {
+            apic::broadcast_ipi(apic::IPI_RESCHED_VEC);
+        } else if (woke_blocked) {
+            kick_idle_cpu();
+        }
+
+        reap();
+        return 0;
     }
 
     void exit_current(int64_t status) {

@@ -49,12 +49,14 @@ namespace {
     const char* ob_tag_name(uint16_t tag) {
         switch (tag) {
             case cpos::sys::OB_TAG_DIRECTORY: return "Dir ";
-            case cpos::sys::OB_TAG_DEVICE:    return "Dev ";
-            case cpos::sys::OB_TAG_SECTION:   return "Sec ";
-            case cpos::sys::OB_TAG_PORT:      return "Port";
-            case cpos::sys::OB_TAG_PROCESS:   return "Proc";
-            case cpos::sys::OB_TAG_FILE:      return "File";
-            default:                          return "Unk ";
+            case cpos::sys::OB_TAG_DEVICE: return "Dev ";
+            case cpos::sys::OB_TAG_SECTION: return "Sec ";
+            case cpos::sys::OB_TAG_PORT: return "Port";
+            case cpos::sys::OB_TAG_PROCESS: return "Proc";
+            case cpos::sys::OB_TAG_FILE: return "File";
+            case cpos::sys::OB_TAG_THREAD: return "Thrd";
+            case cpos::sys::OB_TAG_EVENT: return "Evnt";
+            default: return "Unk ";
         }
     }
 
@@ -311,6 +313,14 @@ int main() {
     cpos::sys::IpcMessage msg{};
     while (cpos::sys::ipc_recv(&msg, true) > 0) {
         if (msg.type == cpos::sys::MSG_WIN_CLOSE) break;
+
+        if (msg.type == cpos::sys::MSG_THEME_CHANGED) {
+            g_mode = static_cast<cpos::ui::ThemeMode>(msg.a0);
+            g_accent = static_cast<cpos::ui::AccentColor>(msg.a1);
+            g_pal = cpos::ui::make_palette(g_mode, g_accent);
+            render(win, font);
+            continue;
+        }
 
         if (msg.type == cpos::sys::MSG_KEY_EVENT) {
             uint32_t code = (uint32_t)msg.a0;

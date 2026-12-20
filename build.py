@@ -657,17 +657,21 @@ def build_all() -> Path:
         "cpos/icons/vol-none.bmp": ASSETS_DIR / "icons/vol-none.bmp",
     }
 
-    system_apps = {"login", "desktop"}
-    app_dest_names = {
-        "file_manager": "fm.elf",
+    core_app_paths = {
+        "login": "cpos/system/login.elf",
+        "desktop": "cpos/system/desktop.elf",
+        "file_manager": "cpos/fm.elf",
+        "terminal": "cpos/system/terminal.elf",
+        "system_monitor": "cpos/system/sysmon.elf",
+        "about": "cpos/system/about.elf",
+        "settings": "cpos/system/settings.elf",
     }
     for name, elf_path in app_elfs.items():
-        if name in system_apps:
-            cpfs_files[f"cpos/system/{name}.elf"] = elf_path
+        if name in core_app_paths:
+            cpfs_files[core_app_paths[name]] = elf_path
         else:
             pretty_dir = "".join(part.capitalize() for part in name.split("_"))
-            dest_elf = app_dest_names.get(name, f"{name}.elf")
-            cpfs_files[f"apps/ComputiOS/{pretty_dir}/{dest_elf}"] = elf_path
+            cpfs_files[f"apps/ComputiOS/{pretty_dir}/{name}.elf"] = elf_path
 
     for name, elf_path in drv_elfs.items():
         cpfs_files[f"cpos/system/drivers/{name}.elf"] = elf_path

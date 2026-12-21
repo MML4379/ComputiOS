@@ -150,7 +150,7 @@ namespace cpos::gui {
                 }
             }
         }
-        str_copy(out, "michael", max_len);
+        str_copy(out, "default", max_len);
     }
 
     inline void get_user_home(char* out, int max_len) {
@@ -241,9 +241,9 @@ namespace cpos::gui {
 
             cpos::sys::IpcMessage req{};
             req.type = cpos::sys::MSG_WIN_CREATE;
-            req.a0   = (uint64_t)w;
-            req.a1   = (uint64_t)h;
-            req.a2   = (uint64_t)shm_id;
+            req.a0 = (uint64_t)w;
+            req.a1 = (uint64_t)h;
+            req.a2 = (uint64_t)shm_id;
             str_copy(req.text, title, sizeof(req.text));
 
             if (cpos::sys::ipc_send(cpos::sys::IPC_COMPOSITOR, &req) != 0) return false;
@@ -263,6 +263,37 @@ namespace cpos::gui {
             msg.type = cpos::sys::MSG_WIN_PRESENT;
             msg.a0   = win_id;
             cpos::sys::ipc_send(cpos::sys::IPC_COMPOSITOR, &msg);
+        }
+
+        bool resize(int32_t new_w, int32_t new_h) {
+            if (new_w < 120) new_w = 120;
+            if (new_h < 80) new_h = 80;
+            if (new_w == surface.w && new_h == surface.h) return true;
+
+            int64_t new_shm = cpos::sys::shm_create(static_cast<uint64_t>(new_w) * static_cast<uint64_t>(new_h) * 4ULL);
+            if (new_shm < 0) return false;
+
+            auto* new_px = static_cast<uint32_t*>(cpos::sys::shm_map(new_shm));
+            if (!new_px) return false;
+
+            int64_t old_shm = shm_id;
+            uint32_t* old_px = surface.pixels;
+
+            shm_id = new_shm;
+            surface = { new_px, new_w, new_h, new_w };
+
+            cpos::sys::IpcMessage msg{};
+            msg.type = cpos::sys::MSG_WIN_SURFACE;
+            msg.a0 = win_id;
+            msg.a1 = static_cast<uint64_t>(new_w);
+            msg.a2 = static_cast<uint64_t>(new_h);
+            msg.a3 = static_cast<uint64_t>(new_shm);
+            cpos::sys::ipc_send(cpos::sys::IPC_COMPOSITOR, &msg);
+
+            if (old_shm > 0 && old_px) {
+                cpos::sys::shm_unmap(old_shm, old_px);
+            }
+            return true;
         }
     };
 }

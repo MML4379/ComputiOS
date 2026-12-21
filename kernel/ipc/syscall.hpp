@@ -68,6 +68,9 @@ enum SYSCALL_NUMBER : uint64_t {
     SYS_PROC_LIST = 60,
     SYS_KILL = 61,
     SYS_MEM_STATS = 62,
+    SYS_CLIPBOARD_SET = 63,
+    SYS_CLIPBOARD_GET = 64,
+    SYS_SHM_UNMAP = 65,
     SYS_MAX
 };
 

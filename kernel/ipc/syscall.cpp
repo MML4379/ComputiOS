@@ -64,6 +64,9 @@ extern "C" int64_t sys_cpu_stats(uint64_t, uint64_t, uint64_t, uint64_t, uint64_
 extern "C" int64_t sys_proc_list(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" int64_t sys_kill(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" int64_t sys_mem_stats(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_clipboard_set(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_clipboard_get(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" int64_t sys_shm_unmap(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static syscall_fn table[SYS_MAX] = {
     nullptr,
@@ -128,7 +131,10 @@ static syscall_fn table[SYS_MAX] = {
     sys_cpu_stats,
     sys_proc_list,
     sys_kill,
-    sys_mem_stats
+    sys_mem_stats,
+    sys_clipboard_set,
+    sys_clipboard_get,
+    sys_shm_unmap
 };
 
 extern "C" int64_t syscall_dispatch(uint64_t num, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {

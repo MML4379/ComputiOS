@@ -22,7 +22,11 @@ namespace {
         bool used;
         uint64_t id;
         uint32_t owner_pid;
+        int64_t shm_id;
         int32_t x, y, w, h;
+        int32_t saved_x, saved_y, saved_w, saved_h;
+        bool minimized;
+        uint8_t snap_state; // 0 = normal, 1 = left, 2 = right, 3 = maximized
         uint32_t* pixels;
         char title[32];
     };
@@ -34,6 +38,7 @@ namespace {
         int32_t w;
         int count;
         bool any_focused;
+        bool any_visible;
         int first_slot;
         int next_cycle_slot;
     };
@@ -50,6 +55,29 @@ namespace {
     inline int32_t imax(int32_t a, int32_t b) { return a > b ? a : b; }
     inline int32_t iclamp(int32_t v, int32_t lo, int32_t hi) {
         return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    bool ends_with_ci(const char* s, const char* suf) {
+        int sl = cpos::gui::str_len(s), fl = cpos::gui::str_len(suf);
+        if (sl < fl) return false;
+        for (int i = 0; i < fl; i++) {
+            char a = s[sl - fl + i], b = suf[i];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+            if (a != b) return false;
+        }
+        return true;
+    }
+
+    void launch_handoff(const char* handoff_file, const char* target, const char* app_elf) {
+        int64_t fd = cpos::sys::open(handoff_file,
+            cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
+        if (fd >= 0) {
+            cpos::sys::write(static_cast<uint64_t>(fd), target,
+                static_cast<uint64_t>(cpos::gui::str_len(target)));
+            cpos::sys::close(static_cast<uint64_t>(fd));
+        }
+        cpos::sys::spawn(app_elf);
     }
 
     inline uint32_t pack_rgb(int32_t r, int32_t g, int32_t b) {
@@ -557,10 +585,18 @@ namespace {
             e.w = 158;
             e.count = 0;
             e.any_focused = false;
+            e.any_visible = false;
             e.first_slot = -1;
             e.next_cycle_slot = -1;
 
-            int top_slot = (z_count > 0) ? z_order[z_count - 1] : -1;
+            int top_slot = -1;
+            for (int zi = z_count - 1; zi >= 0; zi--) {
+                int s = z_order[zi];
+                if (wins[s].used && !wins[s].minimized) {
+                    top_slot = s;
+                    break;
+                }
+            }
             bool found_top = false;
 
             for (int i = 0; i < max_wins; i++) {
@@ -568,6 +604,7 @@ namespace {
                 if (!cpos::gui::str_eq(wins[i].title, label)) continue;
                 if (e.first_slot < 0) e.first_slot = i;
                 e.count++;
+                if (!wins[i].minimized) e.any_visible = true;
                 if (i == top_slot) e.any_focused = true;
             }
 
@@ -1020,15 +1057,26 @@ int main() {
         z_order[z_count - 1] = slot;
     };
 
+    auto top_visible_slot = [&]() -> int {
+        for (int zi = z_count - 1; zi >= 0; zi--) {
+            int s = z_order[zi];
+            if (wins[s].used && !wins[s].minimized) return s;
+        }
+        return -1;
+    };
+
     auto close_window = [&](int slot, bool notify_client) {
         if (!wins[slot].used) return;
         if (notify_client) {
             cpos::sys::IpcMessage m{};
             m.type = cpos::sys::MSG_WIN_CLOSE;
-            m.a0   = wins[slot].id;
+            m.a0 = wins[slot].id;
             cpos::sys::ipc_send(wins[slot].owner_pid, &m);
         }
-        wins[slot].used = false;
+        if (wins[slot].shm_id > 0 && wins[slot].pixels) {
+            cpos::sys::shm_unmap(wins[slot].shm_id, wins[slot].pixels);
+        }
+        wins[slot] = {};
         for (int i = 0; i < z_count; i++) {
             if (z_order[i] == slot) {
                 for (int j = i; j < z_count - 1; j++) z_order[j] = z_order[j + 1];
@@ -1043,10 +1091,13 @@ int main() {
     bool menu_open = false, power_open = false;
     int dragging = -1;
     int32_t drag_ox = 0, drag_oy = 0;
+    int32_t drag_start_mx = 0, drag_start_my = 0;
+    uint8_t snap_preview = 0; // 0=none, 1=left, 2=right, 3=max
 
     bool prev_logo_hov = false;
     int prev_dock_hov = -1;
     int prev_close_hov = -1;
+    int prev_title_btn_hov = -1; // 0=close, 1=max, 2=min
 
     cpos::sys::RtcTime rtc{};
     cpos::sys::get_time(&rtc);
@@ -1112,6 +1163,62 @@ int main() {
         }
     };
     auto mark_all = [&]() { mark_dirty(0, 0, cv.w, cv.h); };
+    auto apply_snap = [&](int slot, uint8_t target_snap) {
+        if (slot < 0 || slot >= MAX_WINDOWS || !wins[slot].used) return;
+        ClientWin& w = wins[slot];
+        int32_t work_h = cv.h - TOP_BAR_H - BOTTOM_BAR_H;
+
+        if (target_snap == 0) {
+            if (w.snap_state == 0) return;
+            w.snap_state = 0;
+            w.x = w.saved_x;
+            w.y = w.saved_y;
+            if (w.y < TOP_BAR_H) w.y = TOP_BAR_H;
+
+            cpos::sys::IpcMessage rm{};
+            rm.type = cpos::sys::MSG_WIN_RESIZE;
+            rm.a0 = w.id;
+            rm.a1 = static_cast<uint64_t>(w.saved_w);
+            rm.a2 = static_cast<uint64_t>(w.saved_h);
+            cpos::sys::ipc_send(w.owner_pid, &rm);
+            mark_all();
+            return;
+        }
+
+        if (w.snap_state == 0) {
+            w.saved_x = w.x;
+            w.saved_y = w.y;
+            w.saved_w = w.w;
+            w.saved_h = w.h;
+        }
+        w.snap_state = target_snap;
+        w.minimized = false;
+
+        int32_t req_w = w.w;
+        int32_t req_h = imax(120, work_h - TITLE_H - 2);
+        if (target_snap == 1) {
+            req_w = imax(200, (cv.w / 2) - 4);
+            w.x = 2;
+            w.y = TOP_BAR_H;
+        } else if (target_snap == 2) {
+            req_w = imax(200, cv.w - (cv.w / 2) - 4);
+            w.x = cv.w - w.w - 2;
+            w.y = TOP_BAR_H;
+        } else if (target_snap == 3) {
+            req_w = imax(200, cv.w - 4);
+            w.x = (cv.w - w.w) / 2;
+            if (w.x < 2) w.x = 2;
+            w.y = TOP_BAR_H;
+        }
+
+        cpos::sys::IpcMessage rm{};
+        rm.type = cpos::sys::MSG_WIN_RESIZE;
+        rm.a0 = w.id;
+        rm.a1 = static_cast<uint64_t>(req_w);
+        rm.a2 = static_cast<uint64_t>(req_h);
+        cpos::sys::ipc_send(w.owner_pid, &rm);
+        mark_all();
+    };
     mark_all();
 
     cpos::ui::CursorImage cursor{};
@@ -1131,13 +1238,21 @@ int main() {
                 if (!px) continue;
 
                 ClientWin& w = wins[slot];
+                w = {};
                 w.used = true;
                 w.id = next_win_id++;
                 w.owner_pid = msg.sender_pid;
+                w.shm_id = static_cast<int64_t>(msg.a2);
                 w.w = (int32_t)msg.a0;
                 w.h = (int32_t)msg.a1;
                 w.x = 220 + (cascade % 6) * 40;
                 w.y = TOP_BAR_H + 50 + (cascade % 6) * 32;
+                w.saved_x = w.x;
+                w.saved_y = w.y;
+                w.saved_w = w.w;
+                w.saved_h = w.h;
+                w.minimized = false;
+                w.snap_state = 0;
                 w.pixels = px;
                 cpos::gui::str_copy(w.title, msg.text, sizeof(w.title));
                 cascade++;
@@ -1152,7 +1267,37 @@ int main() {
             } else if (msg.type == cpos::sys::MSG_WIN_PRESENT) {
                 for (int i = 0; i < MAX_WINDOWS; i++) {
                     if (wins[i].used && wins[i].id == msg.a0 && wins[i].owner_pid == msg.sender_pid) {
-                        mark_dirty(wins[i].x - 2, wins[i].y + TITLE_H, wins[i].w + 4, wins[i].h + 2);
+                        if (!wins[i].minimized) {
+                            mark_dirty(wins[i].x - 2, wins[i].y + TITLE_H, wins[i].w + 4, wins[i].h + 2);
+                        }
+                        break;
+                    }
+                }
+            } else if (msg.type == cpos::sys::MSG_WIN_SURFACE) {
+                for (int i = 0; i < MAX_WINDOWS; i++) {
+                    if (wins[i].used && wins[i].id == msg.a0 && wins[i].owner_pid == msg.sender_pid) {
+                        int64_t new_shm = static_cast<int64_t>(msg.a3);
+                        auto* new_px = static_cast<uint32_t*>(cpos::sys::shm_map(new_shm));
+                        if (!new_px) break;
+                        if (wins[i].shm_id > 0 && wins[i].pixels) {
+                            cpos::sys::shm_unmap(wins[i].shm_id, wins[i].pixels);
+                        }
+                        wins[i].shm_id = new_shm;
+                        wins[i].pixels = new_px;
+                        wins[i].w = static_cast<int32_t>(msg.a1);
+                        wins[i].h = static_cast<int32_t>(msg.a2);
+                        if (wins[i].snap_state == 1) {
+                            wins[i].x = 2;
+                            wins[i].y = TOP_BAR_H;
+                        } else if (wins[i].snap_state == 2) {
+                            wins[i].x = cv.w - wins[i].w - 2;
+                            wins[i].y = TOP_BAR_H;
+                        } else if (wins[i].snap_state == 3) {
+                            wins[i].x = (cv.w - wins[i].w) / 2;
+                            if (wins[i].x < 2) wins[i].x = 2;
+                            wins[i].y = TOP_BAR_H;
+                        }
+                        mark_all();
                         break;
                     }
                 }
@@ -1229,13 +1374,16 @@ int main() {
                         mark_all();
                     }
                     mark_dirty(0, 0, MENU_X + MENU_W + 16, MENU_Y + MENU_H + 16);
-                } else if (z_count > 0) {
-                    ClientWin& top = wins[z_order[z_count - 1]];
-                    cpos::sys::IpcMessage km{};
-                    km.type = cpos::sys::MSG_KEY_EVENT;
-                    km.a0   = ev.code;
-                    km.a1   = (uint64_t)ev.dx;
-                    cpos::sys::ipc_send(top.owner_pid, &km);
+                } else {
+                    int top_slot = top_visible_slot();
+                    if (top_slot >= 0) {
+                        ClientWin& top = wins[top_slot];
+                        cpos::sys::IpcMessage km{};
+                        km.type = cpos::sys::MSG_KEY_EVENT;
+                        km.a0 = ev.code;
+                        km.a1 = (uint64_t)ev.dx;
+                        cpos::sys::ipc_send(top.owner_pid, &km);
+                    }
                 }
             } else if (ev.type == cpos::sys::INPUT_MOUSE) {
                 int32_t old_mx = mx, old_my = my;
@@ -1302,38 +1450,84 @@ int main() {
                 }
 
                 int close_hov = -1;
+                int btn_hov = -1;
                 for (int zi = z_count - 1; zi >= 0; zi--) {
                     int slot = z_order[zi];
                     const ClientWin& w = wins[slot];
+                    if (w.minimized) continue;
                     if (hit(mx, my, w.x, w.y, w.w, w.h + TITLE_H)) {
-                        if (hit(mx, my, w.x + w.w - 34, w.y + 6, 28, 20)) close_hov = slot;
+                        if (hit(mx, my, w.x + w.w - 34, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 0; }
+                        else if (hit(mx, my, w.x + w.w - 66, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 1; }
+                        else if (hit(mx, my, w.x + w.w - 98, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 2; }
                         break;
                     }
                 }
-                if (close_hov != prev_close_hov) {
-                    if (prev_close_hov >= 0 && wins[prev_close_hov].used) {
+                if (close_hov != prev_close_hov || btn_hov != prev_title_btn_hov) {
+                    if (prev_close_hov >= 0 && wins[prev_close_hov].used && !wins[prev_close_hov].minimized) {
                         mark_dirty(wins[prev_close_hov].x, wins[prev_close_hov].y,
                                    wins[prev_close_hov].w, TITLE_H);
                     }
-                    if (close_hov >= 0 && wins[close_hov].used) {
+                    if (close_hov >= 0 && wins[close_hov].used && !wins[close_hov].minimized) {
                         mark_dirty(wins[close_hov].x, wins[close_hov].y,
                                    wins[close_hov].w, TITLE_H);
                     }
                     prev_close_hov = close_hov;
+                    prev_title_btn_hov = btn_hov;
                 }
 
                 bool left = (ev.buttons & 1u) != 0;
                 bool clicked = left && !prev_left;
                 prev_left = left;
 
-                if (!left) dragging = -1;
+                if (!left && dragging >= 0) {
+                    int drop_slot = dragging;
+                    uint8_t drop_snap = snap_preview;
+                    dragging = -1;
+                    snap_preview = 0;
+                    if (drop_snap != 0 && wins[drop_slot].used) {
+                        apply_snap(drop_slot, drop_snap);
+                    } else {
+                        mark_all();
+                    }
+                }
                 if (dragging >= 0 && left && wins[dragging].used) {
                     ClientWin& w = wins[dragging];
-                    mark_dirty(w.x - 10, w.y - 10, w.w + 24, w.h + TITLE_H + 24);
-                    w.x = mx - drag_ox;
-                    w.y = my - drag_oy;
-                    if (w.y < TOP_BAR_H) w.y = TOP_BAR_H;
-                    mark_dirty(w.x - 10, w.y - 10, w.w + 24, w.h + TITLE_H + 24);
+                    if (w.snap_state != 0) {
+                        int32_t ddx = mx - drag_start_mx;
+                        int32_t ddy = my - drag_start_my;
+                        if (ddx < 0) ddx = -ddx;
+                        if (ddy < 0) ddy = -ddy;
+                        if (ddx > 10 || ddy > 10) {
+                            int32_t rel_x = (w.w > 0) ? ((drag_ox * w.saved_w) / w.w) : (w.saved_w / 2);
+                            drag_ox = iclamp(rel_x, 40, imax(40, w.saved_w - 110));
+                            w.snap_state = 0;
+                            cpos::sys::IpcMessage rm{};
+                            rm.type = cpos::sys::MSG_WIN_RESIZE;
+                            rm.a0 = w.id;
+                            rm.a1 = static_cast<uint64_t>(w.saved_w);
+                            rm.a2 = static_cast<uint64_t>(w.saved_h);
+                            cpos::sys::ipc_send(w.owner_pid, &rm);
+                            mark_all();
+                        }
+                    }
+
+                    if (w.snap_state == 0) {
+                        mark_dirty(w.x - 10, w.y - 10, w.w + 24, w.h + TITLE_H + 24);
+                        w.x = mx - drag_ox;
+                        w.y = my - drag_oy;
+                        if (w.y < TOP_BAR_H) w.y = TOP_BAR_H;
+                        mark_dirty(w.x - 10, w.y - 10, w.w + 24, w.h + TITLE_H + 24);
+
+                        uint8_t next_snap = 0;
+                        if (mx <= 10) next_snap = 1;
+                        else if (mx >= cv.w - 11) next_snap = 2;
+                        else if (my <= TOP_BAR_H + 6) next_snap = 3;
+
+                        if (next_snap != snap_preview) {
+                            snap_preview = next_snap;
+                            mark_all();
+                        }
+                    }
                 }
 
                 if (!left && vol_dragging) {
@@ -1426,6 +1620,12 @@ int main() {
                                 menu_open = power_open = false;
                             } else if (hit(mx, my, MENU_X + 12, MENU_Y + 114, 58, 58)) {
                                 cpos::sys::spawn("1:/cpos/system/sysmon.elf");
+                                menu_open = power_open = false;
+                            } else if (hit(mx, my, MENU_X + 78, MENU_Y + 114, 58, 58)) {
+                                cpos::sys::spawn("1:/cpos/system/editor.elf");
+                                menu_open = power_open = false;
+                            } else if (hit(mx, my, MENU_X + 144, MENU_Y + 114, 58, 58)) {
+                                cpos::sys::spawn("1:/cpos/system/calc.elf");
                                 menu_open = power_open = false;
                             } else if (hit(mx, my, MENU_X, MENU_Y + MENU_H - 40, MENU_W, 40)) {
                                 power_open = !power_open;
@@ -1523,10 +1723,20 @@ int main() {
                                     cpos::sys::spawn(entries[i].launch_path);
                                 }
                             } else if (entries[i].count == 1) {
-                                bring_to_front(entries[i].first_slot);
+                                int s = entries[i].first_slot;
+                                if (wins[s].minimized) {
+                                    wins[s].minimized = false;
+                                    bring_to_front(s);
+                                } else if (entries[i].any_focused) {
+                                    wins[s].minimized = true;
+                                } else {
+                                    bring_to_front(s);
+                                }
                                 mark_all();
                             } else {
-                                bring_to_front(entries[i].next_cycle_slot);
+                                int s = entries[i].any_visible ? entries[i].next_cycle_slot : entries[i].first_slot;
+                                wins[s].minimized = false;
+                                bring_to_front(s);
                                 mark_all();
                             }
                             break;
@@ -1537,16 +1747,24 @@ int main() {
                     for (int zi = z_count - 1; zi >= 0; zi--) {
                         int slot = z_order[zi];
                         ClientWin& w = wins[slot];
+                        if (w.minimized) continue;
                         if (!hit(mx, my, w.x, w.y, w.w, w.h + TITLE_H)) continue;
 
                         bring_to_front(slot);
                         if (hit(mx, my, w.x + w.w - 34, w.y + 6, 28, 20)) {
                             close_window(slot, true);
                             mark_all();
+                        } else if (hit(mx, my, w.x + w.w - 66, w.y + 6, 28, 20)) {
+                            apply_snap(slot, (w.snap_state == 3) ? 0 : 3);
+                        } else if (hit(mx, my, w.x + w.w - 98, w.y + 6, 28, 20)) {
+                            w.minimized = true;
+                            mark_all();
                         } else if (hit(mx, my, w.x, w.y, w.w, TITLE_H)) {
                             dragging = slot;
                             drag_ox = mx - w.x;
                             drag_oy = my - w.y;
+                            drag_start_mx = mx;
+                            drag_start_my = my;
                             mark_all();
                         } else {
                             mark_all();
@@ -1658,6 +1876,24 @@ int main() {
                     int32_t vol_btn_x = clk_btn_x - VOL_BTN_W - 6;
                     int32_t vol_x = iclamp(vol_btn_x + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
                     mark_dirty(vol_x - 6, TOP_BAR_H, VOL_FLY_W + 20, VOL_FLY_H + 26);
+                }
+            }
+
+            if (desk_ents) {
+                static cpos::sys::DirEntry tmp_desk[16];
+                int64_t nc = cpos::sys::readdir(desktop_dir, tmp_desk, 16);
+                if (nc < 0) nc = 0;
+                bool desk_changed = (nc != desk_count);
+                for (int64_t i = 0; !desk_changed && i < nc; i++) {
+                    if (tmp_desk[i].type != desk_ents[i].type ||
+                        !cpos::gui::str_eq(tmp_desk[i].name, desk_ents[i].name)) {
+                        desk_changed = true;
+                    }
+                }
+                if (desk_changed) {
+                    for (int64_t i = 0; i < nc; i++) desk_ents[i] = tmp_desk[i];
+                    desk_count = nc;
+                    mark_all();
                 }
             }
         }
@@ -1808,6 +2044,7 @@ int main() {
                 if (rects_overlap(dx0, dy0, dx1, dy1, w.x - 2, w.y, w.x + w.w + 2, w.y + TITLE_H)) {
                     ch |= include_rect(w.x - 2, w.y, w.w + 4, TITLE_H);
                 }
+                if (w.minimized) continue;
             }
             if (!ch) break;
         }
@@ -1867,24 +2104,46 @@ int main() {
             }
         };
 
-        // Desktop shortcuts (Aero glossy glass tiles)
+        // Desktop shortcuts
         for (int64_t i = 0; i < desk_count; i++) {
             int32_t ix = 28, iy = TOP_BAR_H + 24 + (int32_t)i * 88;
             bool is_dir = (desk_ents[i].type == cpos::sys::TYPE_DIR);
+            bool is_cmd = !is_dir && ends_with_ci(desk_ents[i].name, ".cmd");
             draw_soft_shadow(cv, ix, iy, 48, 48, false);
             if (is_dir) {
                 draw_aero_pill(cv, ix, iy, 48, 48, 0xFFD87A, 0xD49428, 0x9C6210, 0xFFF0C0, 230, 7);
+            } else if (is_cmd) {
+                draw_aero_pill(cv, ix, iy, 48, 48, 0x7CF2A8, 0x20A858, 0x106B38, 0xC8FFDC, 230, 7);
+                draw_shadow_label(cv, font_ptr, ix + 10, iy + 15, ">_", 0xFFFFFF, 16.0f, 2);
             } else {
                 draw_aero_pill(cv, ix, iy, 48, 48, 0x80C8FF, 0x2B7CD6, 0x164E94, 0xCFE8FF, 225, 7);
             }
             draw_shadow_label(cv, font_ptr, ix, iy + 54, desk_ents[i].name, 0xF3F6FA, 13.0f, 1);
         }
 
-        // Client windows in Z-order with unified rounded Aero glass frames
+        // Snap live preview overlay
+        if (dragging >= 0 && snap_preview != 0) {
+            int32_t work_h = cv.h - TOP_BAR_H - BOTTOM_BAR_H;
+            int32_t px = 6, py = TOP_BAR_H + 6, pw = cv.w - 12, ph = work_h - 12;
+            if (snap_preview == 1) {
+                pw = (cv.w / 2) - 10;
+            } else if (snap_preview == 2) {
+                px = (cv.w / 2) + 4;
+                pw = cv.w - (cv.w / 2) - 10;
+            }
+            cpos::ui::fill_alpha(cv, px, py, pw, ph, pal.accent_primary, 70);
+            cpos::ui::fill_alpha(cv, px + 2, py + 2, pw - 4, ph - 4, 0xFFFFFFu, 30);
+            cv.draw_rect(px, py, pw, ph, 0xFFFFFFu);
+            cv.draw_rect(px + 1, py + 1, pw - 2, ph - 2, pal.accent_primary);
+        }
+
+        // Client windows in Z-order
+        int focus_slot = top_visible_slot();
         for (int zi = 0; zi < z_count; zi++) {
             int slot = z_order[zi];
             const ClientWin& w = wins[slot];
-            bool focused = (zi == z_count - 1);
+            if (w.minimized) continue;
+            bool focused = (slot == focus_slot);
 
             constexpr int32_t WIN_R = 7;
             int32_t fx = w.x - 2;
@@ -1907,21 +2166,48 @@ int main() {
             uint32_t title_col = focused ? 0xFFFFFFu : 0xC8D6E6u;
             draw_shadow_label(cv, font_ptr, w.x + 10, w.y + 8, w.title, title_col, 14.5f, 2);
 
-            // Glossy Vista Aero red close button
+            // Minimize (-), Maximize/Restore ([]), and Close (x) buttons
+            int32_t nbx = w.x + w.w - 98;
+            int32_t mbx = w.x + w.w - 66;
             int32_t cbx = w.x + w.w - 34;
-            int32_t cby = w.y + 6;
-            bool c_hov = (prev_close_hov == slot);
-            if (focused || c_hov) {
-                draw_aero_pill(cv, cbx, cby, 28, 20,
-                                c_hov ? 0xFF8A8A : 0xE66464,
-                                c_hov ? 0xE03030 : 0xB82828,
-                                c_hov ? 0xA81414 : 0x821414,
-                                0xFFCCCC, 235, 4);
+            int32_t bby = w.y + 6;
+            bool n_hov = (prev_close_hov == slot && prev_title_btn_hov == 2);
+            bool m_hov = (prev_close_hov == slot && prev_title_btn_hov == 1);
+            bool c_hov = (prev_close_hov == slot && prev_title_btn_hov == 0);
+
+            draw_aero_pill(cv, nbx, bby, 28, 20,
+                           n_hov ? hov_top : idle_top,
+                           n_hov ? hov_mid : idle_mid,
+                           n_hov ? hov_bot : idle_bot,
+                           n_hov ? hov_bdr : idle_bdr,
+                           n_hov ? 225 : (focused ? 170 : 120), 4);
+            cv.fill_rect(nbx + 9, bby + 13, 10, 2, 0xFFFFFFu);
+
+            draw_aero_pill(cv, mbx, bby, 28, 20,
+                           m_hov ? hov_top : idle_top,
+                           m_hov ? hov_mid : idle_mid,
+                           m_hov ? hov_bot : idle_bot,
+                           m_hov ? hov_bdr : idle_bdr,
+                           m_hov ? 225 : (focused ? 170 : 120), 4);
+            if (w.snap_state == 3) {
+                cv.draw_rect(mbx + 11, bby + 5, 8, 6, 0xFFFFFFu);
+                cv.draw_rect(mbx + 8, bby + 8, 8, 6, 0xFFFFFFu);
             } else {
-                draw_aero_pill(cv, cbx, cby, 28, 20,
-                                0x7A8C9E, 0x4A5B6E, 0x2C3846, 0xA8BCD0, 170, 4);
+                cv.draw_rect(mbx + 9, bby + 6, 10, 8, 0xFFFFFFu);
+                cv.fill_rect(mbx + 9, bby + 7, 10, 1, 0xFFFFFFu);
             }
-            draw_shadow_label(cv, font_ptr, cbx + 10, cby + 2, "x", 0xFFFFFF, 14.0f, 2);
+
+            if (focused || c_hov) {
+                draw_aero_pill(cv, cbx, bby, 28, 20,
+                               c_hov ? 0xFF8A8A : 0xE66464,
+                               c_hov ? 0xE03030 : 0xB82828,
+                               c_hov ? 0xA81414 : 0x821414,
+                               0xFFCCCC, 235, 4);
+            } else {
+                draw_aero_pill(cv, cbx, bby, 28, 20,
+                               0x7A8C9E, 0x4A5B6E, 0x2C3846, 0xA8BCD0, 170, 4);
+            }
+            draw_shadow_label(cv, font_ptr, cbx + 10, bby + 2, "x", 0xFFFFFF, 14.0f, 2);
 
             // Client surface clipped cleanly to the rounded bottom corners
             blit_surface_rounded(cv, w.pixels, w.x, w.y + TITLE_H, w.w, w.h, TITLE_H, WIN_R);
@@ -2058,6 +2344,31 @@ int main() {
                 draw_aero_pill(cv, tx + 13, ty + 8, 32, 26, 0x7CF2E8, 0x1DA8A0, 0x106B68, 0xC8FFF8, 235, 5);
                 int32_t tw = cpos::ui::measure_label(font_ptr, "MON", 12.0f, 1);
                 draw_chrome_label(tx + (58 - tw) / 2, ty + 39, "MON", hov ? 0xFFFFFFu : chrome_fg, 12.0f, 1, hov);
+            }
+
+            struct Tile2 {
+                int32_t ox;
+                const char* tag;
+                uint32_t top, mid, bot, bdr;
+            };
+            Tile2 row2[2] = {
+                { 78,  "EDIT", 0xC8A8FF, 0x7A4CE0, 0x4E28A8, 0xEAD8FF },
+                { 144, "CALC", 0xFFB088, 0xE06830, 0xA84214, 0xFFE0CC }
+            };
+            for (int t = 0; t < 2; t++) {
+                int32_t tx = MENU_X + row2[t].ox;
+                int32_t ty = MENU_Y + 114;
+                bool hov = hit(mx, my, tx, ty, 58, 58);
+                if (hov) {
+                    draw_aero_pill(cv, tx, ty, 58, 58, act_top, act_mid, act_bot, act_bdr, 215, 7);
+                } else {
+                    draw_aero_pill(cv, tx, ty, 58, 58, idle_top, idle_mid, idle_bot, idle_bdr, 120, 7);
+                }
+                draw_aero_pill(cv, tx + 13, ty + 8, 32, 26,
+                               row2[t].top, row2[t].mid, row2[t].bot, row2[t].bdr, 235, 5);
+                int32_t tw = cpos::ui::measure_label(font_ptr, row2[t].tag, 12.0f, 1);
+                draw_chrome_label(tx + (58 - tw) / 2, ty + 39, row2[t].tag,
+                                  hov ? 0xFFFFFFu : chrome_fg, 12.0f, 1, hov);
             }
 
             if (power_open) {

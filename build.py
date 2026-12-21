@@ -665,6 +665,8 @@ def build_all() -> Path:
         "system_monitor": "cpos/system/sysmon.elf",
         "about": "cpos/system/about.elf",
         "settings": "cpos/system/settings.elf",
+        "text_editor": "cpos/system/editor.elf",
+        "calculator": "cpos/system/calc.elf",
     }
     for name, elf_path in app_elfs.items():
         if name in core_app_paths:

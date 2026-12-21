@@ -64,6 +64,9 @@ namespace cpos::sys {
     constexpr uint64_t SYS_PROC_LIST = 60;
     constexpr uint64_t SYS_KILL = 61;
     constexpr uint64_t SYS_MEM_STATS = 62;
+    constexpr uint64_t SYS_CLIPBOARD_SET = 63;
+    constexpr uint64_t SYS_CLIPBOARD_GET = 64;
+    constexpr uint64_t SYS_SHM_UNMAP = 65;
 
     constexpr uint32_t PROC_CAP_DRIVER = 1u << 0;
 
@@ -179,7 +182,9 @@ namespace cpos::sys {
         MSG_WIN_CLOSE = 4,
         MSG_KEY_EVENT = 5,
         MSG_MOUSE_EVENT = 6,
-        MSG_THEME_CHANGED = 7
+        MSG_THEME_CHANGED = 7,
+        MSG_WIN_RESIZE = 8,
+        MSG_WIN_SURFACE = 9
     };
 
     inline int64_t fb_info(FbInfo* out) {
@@ -652,6 +657,18 @@ namespace cpos::sys {
 
     inline int64_t mem_stats(MemStats* out) {
         return syscall2(SYS_MEM_STATS, reinterpret_cast<uint64_t>(out), 0);
+    }
+
+    inline int64_t clipboard_set(const char* data, uint64_t len) {
+        return syscall2(SYS_CLIPBOARD_SET, reinterpret_cast<uint64_t>(data), len);
+    }
+
+    inline int64_t clipboard_get(char* out, uint64_t max_len) {
+        return syscall2(SYS_CLIPBOARD_GET, reinterpret_cast<uint64_t>(out), max_len);
+    }
+
+    inline int64_t shm_unmap(int64_t shm_id, void* addr) {
+        return syscall2(SYS_SHM_UNMAP, static_cast<uint64_t>(shm_id), reinterpret_cast<uint64_t>(addr));
     }
 
     [[noreturn]] inline void exit(int64_t status = 0) {

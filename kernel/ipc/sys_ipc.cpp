@@ -54,6 +54,10 @@ namespace {
     ShmObject g_shms[MAX_SHM_OBJECTS] = {};
     Inbox g_inboxes[MAX_PROCS] = {};
     uint32_t g_compositor_pid = 0;
+    constexpr size_t CLIPBOARD_CAP = 8192;
+    Spinlock g_clip_lock;
+    char g_clipboard[CLIPBOARD_CAP] = {};
+    size_t g_clipboard_len = 0;
 
     bool is_user_range(uint64_t addr, size_t len) {
         if (addr == 0 || addr >= USER_ADDR_LIMIT) return false;
@@ -591,4 +595,103 @@ extern "C" int64_t sys_yield(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
 extern "C" int64_t sys_getpid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     auto* proc = scheduler::current();
     return proc ? (int64_t)proc->pid : -1;
+}
+
+extern "C" int64_t sys_clipboard_set(uint64_t data_ptr, uint64_t len, uint64_t, uint64_t, uint64_t) {
+    if (len == 0) {
+        ScopedIrqLock guard(g_clip_lock);
+        g_clipboard[0] = '\0';
+        g_clipboard_len = 0;
+        return 0;
+    }
+
+    if (len >= CLIPBOARD_CAP) len = CLIPBOARD_CAP - 1;
+    if (!is_user_range(data_ptr, static_cast<size_t>(len))) return -1;
+
+    char tmp[CLIPBOARD_CAP];
+    memcpy(tmp, reinterpret_cast<const void*>(data_ptr), static_cast<size_t>(len));
+    tmp[len] = '\0';
+
+    ScopedIrqLock guard(g_clip_lock);
+    memcpy(g_clipboard, tmp, static_cast<size_t>(len) + 1);
+    g_clipboard_len = static_cast<size_t>(len);
+    return static_cast<int64_t>(len);
+}
+
+extern "C" int64_t sys_clipboard_get(uint64_t out_ptr, uint64_t max_len, uint64_t, uint64_t, uint64_t) {
+    if (out_ptr == 0) {
+        ScopedIrqLock guard(g_clip_lock);
+        return static_cast<int64_t>(g_clipboard_len);
+    }
+    if (max_len == 0 || !is_user_range(out_ptr, static_cast<size_t>(max_len))) return -1;
+
+    char tmp[CLIPBOARD_CAP];
+    size_t copy_len = 0;
+    {
+        ScopedIrqLock guard(g_clip_lock);
+        copy_len = g_clipboard_len;
+        if (copy_len >= static_cast<size_t>(max_len)) {
+            copy_len = static_cast<size_t>(max_len) - 1;
+        }
+        if (copy_len > 0) {
+            memcpy(tmp, g_clipboard, copy_len);
+        }
+    }
+
+    tmp[copy_len] = '\0';
+    memcpy(reinterpret_cast<void*>(out_ptr), tmp, copy_len + 1);
+    return static_cast<int64_t>(copy_len);
+}
+
+extern "C" int64_t sys_shm_unmap(uint64_t shm_id, uint64_t vaddr, uint64_t, uint64_t, uint64_t) {
+    auto* proc = scheduler::current();
+    if (!proc || shm_id == 0 || shm_id >= MAX_SHM_OBJECTS) return -1;
+    if (vaddr < SHM_BASE || (vaddr & 0xFFFULL) != 0) return -1;
+
+    uint32_t bit = 1u << proc->pid;
+    uint32_t page_count = 0;
+    uint64_t first_phys = 0;
+
+    {
+        ScopedIrqLock guard(g_shm_lock);
+        ShmObject& shm = g_shms[shm_id];
+        if (!shm.used || !(shm.mapped_mask & bit) || shm.page_count == 0 || !shm.frames) {
+            return -1;
+        }
+        page_count = shm.page_count;
+        first_phys = shm.frames[0];
+    }
+
+    uint64_t bytes = static_cast<uint64_t>(page_count) * PAGE_SIZE;
+    if (vaddr + bytes < vaddr || vaddr + bytes >= USER_ADDR_LIMIT) return -1;
+    if (vmm::translate(vaddr) != first_phys) return -1;
+
+    for (uint32_t i = 0; i < page_count; i++) {
+        vmm::unmap_page(vaddr + static_cast<uint64_t>(i) * PAGE_SIZE);
+    }
+
+    uint64_t* frames_to_free = nullptr;
+    uint32_t free_pages = 0;
+    {
+        ScopedIrqLock guard(g_shm_lock);
+        ShmObject& shm = g_shms[shm_id];
+        if (shm.used && (shm.mapped_mask & bit)) {
+            shm.mapped_mask &= ~bit;
+            if (shm.mapped_mask == 0) {
+                frames_to_free = shm.frames;
+                free_pages = shm.page_count;
+                shm = {};
+            }
+        }
+    }
+
+    if (frames_to_free) {
+        remove_section_ob(static_cast<uint32_t>(shm_id));
+        for (uint32_t p = 0; p < free_pages; p++) {
+            pmm::free_frame(frames_to_free[p]);
+        }
+        kfree(frames_to_free);
+    }
+
+    return 0;
 }

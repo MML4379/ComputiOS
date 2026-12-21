@@ -99,12 +99,47 @@ namespace {
         return true;
     }
 
+    bool ends_with_ci(const char* s, const char* suf) {
+        int sl = cpos::gui::str_len(s), fl = cpos::gui::str_len(suf);
+        if (sl < fl) return false;
+        for (int i = 0; i < fl; i++) {
+            char a = s[sl - fl + i], b = suf[i];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+            if (a != b) return false;
+        }
+        return true;
+    }
+
+    void launch_with_file(const char* handoff_path, const char* target_file, const char* app_elf) {
+        int64_t fd = cpos::sys::open(handoff_path,
+            cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
+        if (fd >= 0) {
+            cpos::sys::write(static_cast<uint64_t>(fd), target_file,
+                static_cast<uint64_t>(cpos::gui::str_len(target_file)));
+            cpos::sys::close(static_cast<uint64_t>(fd));
+        }
+        cpos::sys::spawn(app_elf);
+    }
+
+    
     void join_path(const char* base, const char* name, char* out, int max_len) {
         int p = 0;
         for (int i = 0; base[i] && p < max_len - 2; i++) out[p++] = base[i];
         if (p > 0 && out[p - 1] != '/') out[p++] = '/';
         for (int i = 0; name[i] && p < max_len - 1; i++) out[p++] = name[i];
         out[p] = '\0';
+    }
+
+    void edit_selected() {
+        if (g_selected < 0 || g_selected >= g_count) return;
+        if (g_ents[g_selected].type == cpos::sys::TYPE_DIR) return;
+        char full[128] = {};
+        join_path(g_cwd, g_ents[g_selected].name, full, sizeof(full));
+        launch_with_file("1:/cpos/system/launch_edit.txt", full, "1:/cpos/system/editor.elf");
+        cpos::gui::str_copy(g_preview, "Opened in Text Editor: ", sizeof(g_preview));
+        int p = cpos::gui::str_len(g_preview);
+        append_str(g_preview, p, sizeof(g_preview), g_ents[g_selected].name);
     }
 
     void go_up() {
@@ -137,25 +172,21 @@ namespace {
             g_selected = 0;
             refresh();
             cpos::gui::str_copy(g_preview, g_cwd, sizeof(g_preview));
-        } else if (ends_with(g_ents[idx].name, ".elf")) {
+        } else if (ends_with_ci(g_ents[idx].name, ".elf")) {
             cpos::sys::spawn(full);
             cpos::gui::str_copy(g_preview, "Launched executable: ", sizeof(g_preview));
             int p = cpos::gui::str_len(g_preview);
             append_str(g_preview, p, sizeof(g_preview), g_ents[idx].name);
+        } else if (ends_with_ci(g_ents[idx].name, ".cmd")) {
+            launch_with_file("1:/cpos/system/launch_cmd.txt", full, "1:/cpos/system/terminal.elf");
+            cpos::gui::str_copy(g_preview, "Running script in Terminal: ", sizeof(g_preview));
+            int p = cpos::gui::str_len(g_preview);
+            append_str(g_preview, p, sizeof(g_preview), g_ents[idx].name);
         } else {
-            int64_t fd = cpos::sys::open(full, cpos::sys::O_READ);
-            if (fd >= 0) {
-                char buf[140] = {};
-                int64_t n = cpos::sys::read((int)fd, buf, sizeof(buf) - 1);
-                cpos::sys::close((int)fd);
-                for (int64_t i = 0; i < n; i++) {
-                    if (buf[i] == '\n' || buf[i] == '\r') buf[i] = ' ';
-                }
-                buf[n > 0 ? n : 0] = '\0';
-                cpos::gui::str_copy(g_preview, n > 0 ? buf : "(empty file)", sizeof(g_preview));
-            } else {
-                cpos::gui::str_copy(g_preview, "Unable to read file.", sizeof(g_preview));
-            }
+            launch_with_file("1:/cpos/system/launch_edit.txt", full, "1:/cpos/system/editor.elf");
+            cpos::gui::str_copy(g_preview, "Opened in Text Editor: ", sizeof(g_preview));
+            int p = cpos::gui::str_len(g_preview);
+            append_str(g_preview, p, sizeof(g_preview), g_ents[idx].name);
         }
     }
 
@@ -225,11 +256,16 @@ namespace {
         s.fill_rect(0, 0, WIN_W, TOOLBAR_H, pal.bar_bg);
         s.fill_rect(0, TOOLBAR_H - 1, WIN_W, 1, pal.bar_border);
 
-        cpos::ui::draw_button(s, font, pal, 8, 7, 46, 26, "Up", false, false);
-        cpos::ui::draw_button(s, font, pal, 60, 7, 54, 26, "Open", false, false);
-        cpos::ui::draw_button(s, font, pal, 120, 7, 74, 26, "+ Folder", false, false);
-        cpos::ui::draw_button(s, font, pal, 200, 7, 62, 26, "+ File", false, false);
-        cpos::ui::draw_button(s, font, pal, 268, 7, 62, 26, "Delete", false, false);
+        cpos::ui::draw_button(s, font, pal, 8, 7, 42, 26, "Up", false, false);
+        cpos::ui::draw_button(s, font, pal, 56, 7, 50, 26, "Open", false, false);
+        cpos::ui::draw_button(s, font, pal, 112, 7, 46, 26, "Edit", false, false);
+        cpos::ui::draw_button(s, font, pal, 164, 7, 68, 26, "+ Folder", false, false);
+        cpos::ui::draw_button(s, font, pal, 238, 7, 56, 26, "+ File", false, false);
+        cpos::ui::draw_button(s, font, pal, 300, 7, 56, 26, "Delete", false, false);
+
+        s.fill_rect(364, 7, WIN_W - 372, 26, pal.card_bg);
+        s.draw_rect(364, 7, WIN_W - 372, 26, pal.border);
+        cpos::ui::draw_label(s, font, 372, 13, g_cwd, pal.text_primary, 13.0f, 1);
 
         s.fill_rect(338, 7, WIN_W - 346, 26, pal.card_bg);
         s.draw_rect(338, 7, WIN_W - 346, 26, pal.border);
@@ -341,6 +377,21 @@ int main() {
     cpos::gui::get_user_home(g_home, sizeof(g_home));
     cpos::gui::str_copy(g_cwd, g_home, sizeof(g_cwd));
 
+    {
+        int64_t lfd = cpos::sys::open("1:/cpos/system/launch_fm.txt", cpos::sys::O_READ);
+        if (lfd >= 0) {
+            char lbuf[128] = {};
+            int64_t ln = cpos::sys::read(static_cast<uint64_t>(lfd), lbuf, sizeof(lbuf) - 1);
+            cpos::sys::close(static_cast<uint64_t>(lfd));
+            cpos::sys::unlink("1:/cpos/system/launch_fm.txt");
+            while (ln > 0 && (lbuf[ln - 1] == '\n' || lbuf[ln - 1] == '\r')) ln--;
+            if (ln > 0) { 
+                lbuf[ln] = '\0';
+                cpos::gui::str_copy(g_cwd, lbuf, sizeof(g_cwd));
+            }
+        }
+    }
+
     refresh();
     render(win, font, pal);
 
@@ -361,16 +412,18 @@ int main() {
             int32_t ly = (int32_t)msg.a1;
 
             if (ly >= 7 && ly < 33) {
-                if (lx >= 8 && lx < 54) {
+                if (lx >= 8 && lx < 50) {
                     go_up();
                     refresh();
-                } else if (lx >= 60 && lx < 114) {
+                } else if (lx >= 56 && lx < 106) {
                     open_entry(g_selected);
-                } else if (lx >= 120 && lx < 194) {
+                } else if (lx >= 112 && lx < 158) {
+                    edit_selected();
+                } else if (lx >= 164 && lx < 232) {
                     create_new_folder();
-                } else if (lx >= 200 && lx < 262) {
+                } else if (lx >= 238 && lx < 294) {
                     create_new_file();
-                } else if (lx >= 268 && lx < 330) {
+                } else if (lx >= 300 && lx < 356) {
                     delete_selected();
                 }
                 render(win, font, pal);

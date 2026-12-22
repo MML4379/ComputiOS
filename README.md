@@ -35,14 +35,15 @@ You can see the roadmap at: [computios.web.app/#roadmap](https://computios.web.a
 - System monitor (sysmon.elf)
 - Symmetric Multiprocessing
 - Object Manager
+- Text Editor
+- Window Snap/Minimize
+- Clipboard
 
 ## Current Work In Progress
-- Finishing up some apps for v0.4.0 + clipboard
-- Expanding the usability of the terminal
+- UEFI support in cposload
+- Real Hardware Support
 
-## What I'm planning to add in the future (in a loose order)
-- Clipboard
-- Window snap/minimize
+## What I'm planning to add in the future (in a loosely straight order)
 - Window resizing
 - UEFI Boot (GOP)
 - PCIe MSI/MSI-X

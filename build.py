@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import uuid
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -25,6 +26,12 @@ ASSETS_DIR = ROOT / "assets"
 BLOCK_SIZE = 4096
 DISK_SIZE_BYTES = 32 * 1024 * 1024
 START_LBA = 2048
+
+UEFI_ESP_START_LBA = 2048
+UEFI_ESP_SECTORS = 36 * 1024 * 1024 // 512       # 36 MiB FAT32 EFI System Partition
+UEFI_CPFS_START_LBA = UEFI_ESP_START_LBA + UEFI_ESP_SECTORS  # 75776
+UEFI_CPFS_SECTORS = 32 * 1024 * 1024 // 512      # 32 MiB CPFS v2 volume
+UEFI_DISK_SECTORS = UEFI_CPFS_START_LBA + UEFI_CPFS_SECTORS + 64  # + backup GPT room
 
 
 def detect_llvm_bin() -> str:
@@ -61,6 +68,35 @@ def resolve_tool(env_var: str, default_name: str, llvm_bin: str = "") -> str:
             return found_exe
 
     return candidate
+
+
+def find_ovmf_code(qemu_bin: str) -> Path:
+    explicit = os.environ.get("OVMF_CODE")
+    if explicit and Path(explicit).exists():
+        return Path(explicit)
+
+    candidates: list[Path] = []
+    qemu_path = shutil.which(qemu_bin)
+    if qemu_path:
+        qdir = Path(qemu_path).resolve().parent
+        candidates += [
+            qdir / "share" / "edk2-x86_64-code.fd",
+            qdir.parent / "share" / "qemu" / "edk2-x86_64-code.fd",
+        ]
+    candidates += [
+        Path("C:/Program Files/qemu/share/edk2-x86_64-code.fd"),
+        Path("/opt/homebrew/share/qemu/edk2-x86_64-code.fd"),
+        Path("/usr/share/OVMF/OVMF_CODE.fd"),
+        Path("/usr/share/edk2/x64/OVMF_CODE.fd"),
+        Path("/usr/share/qemu/edk2-x86_64-code.fd"),
+    ]
+    for p in candidates:
+        if p.exists():
+            return p
+    raise RuntimeError(
+        "Could not locate OVMF firmware (edk2-x86_64-code.fd / OVMF_CODE.fd). "
+        "Set the OVMF_CODE environment variable to its path."
+    )
 
 
 def run(cmd: list[str]) -> None:
@@ -283,6 +319,204 @@ def write_cpfs_volume(
     f.write(sb)
 
 
+def write_fat32_esp(f, part_lba: int, part_sectors: int, bootx64_efi: Path, kernel_bin: Path) -> None:
+    sector_size = 512
+    spc = 1
+    reserved = 32
+    num_fats = 2
+    fat_size = math.ceil((part_sectors - reserved + 2) / 130.0)
+    data_start = reserved + num_fats * fat_size
+    total_clusters = (part_sectors - data_start) // spc
+
+    efi_bytes = bootx64_efi.read_bytes()
+    krnl_bytes = kernel_bin.read_bytes()
+    efi_clus_cnt = max(1, math.ceil(len(efi_bytes) / sector_size))
+    krnl_clus_cnt = max(1, math.ceil(len(krnl_bytes) / sector_size))
+
+    # Clusters: 2=root, 3=/EFI, 4=/EFI/BOOT, 5=/EFI/CPOS, 6..=BOOTX64.EFI, next..=CPOSKRNL.BIN
+    efi_start_clus = 6
+    krnl_start_clus = efi_start_clus + efi_clus_cnt
+    next_free = krnl_start_clus + krnl_clus_cnt
+    free_clusters = total_clusters - (next_free - 2)
+
+    boot = bytearray(sector_size)
+    boot[0:3] = b"\xEB\x58\x90"
+    boot[3:11] = b"CPOSUEFI"
+    struct.pack_into(
+        "<HBHBHHBHHHII",
+        boot,
+        11,
+        sector_size,
+        spc,
+        reserved,
+        num_fats,
+        0,
+        0,
+        0xF8,
+        0,
+        63,
+        255,
+        part_lba,
+        part_sectors,
+    )
+    struct.pack_into("<IHHIHH", boot, 36, fat_size, 0, 0, 2, 1, 6)
+    struct.pack_into("<BBBI11s8s", boot, 64, 0x80, 0, 0x29, 0x20261222, b"CPOS_ESP   ", b"FAT32   ")
+    boot[510:512] = b"\x55\xAA"
+
+    fsinfo = bytearray(sector_size)
+    struct.pack_into("<I", fsinfo, 0, 0x41615252)
+    struct.pack_into("<III", fsinfo, 484, 0x61417272, free_clusters, next_free)
+    struct.pack_into("<I", fsinfo, 508, 0xAA550000)
+
+    fat = bytearray(fat_size * sector_size)
+    struct.pack_into(
+        "<IIIIII",
+        fat,
+        0,
+        0x0FFFFFF8,
+        0x0FFFFFFF,
+        0x0FFFFFFF,
+        0x0FFFFFFF,
+        0x0FFFFFFF,
+        0x0FFFFFFF,
+    )
+
+    def write_chain(start_c: int, count: int) -> None:
+        for i in range(count):
+            c = start_c + i
+            nxt = (c + 1) if (i + 1 < count) else 0x0FFFFFFF
+            struct.pack_into("<I", fat, c * 4, nxt)
+
+    write_chain(efi_start_clus, efi_clus_cnt)
+    write_chain(krnl_start_clus, krnl_clus_cnt)
+
+    def make_ent(name11: bytes, attr: int, clus: int, size: int) -> bytes:
+        e = bytearray(32)
+        e[0:11] = name11
+        e[11] = attr
+        struct.pack_into("<H", e, 20, (clus >> 16) & 0xFFFF)
+        struct.pack_into("<H", e, 26, clus & 0xFFFF)
+        struct.pack_into("<I", e, 28, size)
+        return bytes(e)
+
+    root_dir = bytearray(sector_size)
+    root_dir[0:32] = make_ent(b"CPOS_ESP   ", 0x08, 0, 0)
+    root_dir[32:64] = make_ent(b"EFI        ", 0x10, 3, 0)
+
+    efi_dir = bytearray(sector_size)
+    efi_dir[0:32] = make_ent(b".          ", 0x10, 3, 0)
+    efi_dir[32:64] = make_ent(b"..         ", 0x10, 0, 0)
+    efi_dir[64:96] = make_ent(b"BOOT       ", 0x10, 4, 0)
+    efi_dir[96:128] = make_ent(b"CPOS       ", 0x10, 5, 0)
+
+    boot_dir = bytearray(sector_size)
+    boot_dir[0:32] = make_ent(b".          ", 0x10, 4, 0)
+    boot_dir[32:64] = make_ent(b"..         ", 0x10, 3, 0)
+    boot_dir[64:96] = make_ent(b"BOOTX64 EFI", 0x20, efi_start_clus, len(efi_bytes))
+
+    cpos_dir = bytearray(sector_size)
+    cpos_dir[0:32] = make_ent(b".          ", 0x10, 5, 0)
+    cpos_dir[32:64] = make_ent(b"..         ", 0x10, 3, 0)
+    cpos_dir[64:96] = make_ent(b"CPOSKRNLBIN", 0x20, krnl_start_clus, len(krnl_bytes))
+
+    part_off = part_lba * sector_size
+    f.seek(part_off + 0 * sector_size)
+    f.write(boot)
+    f.seek(part_off + 1 * sector_size)
+    f.write(fsinfo)
+    f.seek(part_off + 6 * sector_size)
+    f.write(boot)
+    f.seek(part_off + 7 * sector_size)
+    f.write(fsinfo)
+    for i in range(num_fats):
+        f.seek(part_off + (reserved + i * fat_size) * sector_size)
+        f.write(fat)
+
+    def write_cluster(clus: int, data: bytes) -> None:
+        f.seek(part_off + (data_start + (clus - 2) * spc) * sector_size)
+        f.write(data)
+
+    write_cluster(2, root_dir)
+    write_cluster(3, efi_dir)
+    write_cluster(4, boot_dir)
+    write_cluster(5, cpos_dir)
+    write_cluster(efi_start_clus, efi_bytes)
+    write_cluster(krnl_start_clus, krnl_bytes)
+
+
+def write_gpt(f, total_sectors: int) -> None:
+    # Protective MBR at LBA 0
+    mbr = bytearray(512)
+    struct.pack_into(
+        "<BBBBBBBBII",
+        mbr,
+        446,
+        0x00,
+        0x00, 0x02, 0x00,
+        0xEE,
+        0xFF, 0xFF, 0xFF,
+        1,
+        min(total_sectors - 1, 0xFFFFFFFF),
+    )
+    mbr[510:512] = b"\x55\xAA"
+    f.seek(0)
+    f.write(mbr)
+
+    entries = bytearray(128 * 128)
+    esp_type = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B").bytes_le
+    cpfs_type = uuid.UUID("43504653-3032-4F53-8000-434F4D505554").bytes_le
+
+    def pack_part(idx: int, type_guid: bytes, first_lba: int, last_lba: int, name: str) -> None:
+        off = idx * 128
+        entries[off : off + 16] = type_guid
+        entries[off + 16 : off + 32] = uuid.uuid4().bytes_le
+        struct.pack_into("<QQQ", entries, off + 32, first_lba, last_lba, 0)
+        utf16 = name.encode("utf-16-le")[:72]
+        entries[off + 56 : off + 56 + len(utf16)] = utf16
+
+    pack_part(0, esp_type, UEFI_ESP_START_LBA, UEFI_ESP_START_LBA + UEFI_ESP_SECTORS - 1, "EFI System")
+    pack_part(1, cpfs_type, UEFI_CPFS_START_LBA, UEFI_CPFS_START_LBA + UEFI_CPFS_SECTORS - 1, "ComputiOS")
+
+    ent_crc = zlib.crc32(entries) & 0xFFFFFFFF
+    disk_guid = uuid.uuid4().bytes_le
+    first_usable = 34
+    last_usable = total_sectors - 34
+
+    def make_hdr(cur_lba: int, bak_lba: int, ent_lba: int) -> bytes:
+        hdr = bytearray(512)
+        struct.pack_into(
+            "<8sIIIIQQQQ16sQIII",
+            hdr,
+            0,
+            b"EFI PART",
+            0x00010000,
+            92,
+            0,
+            0,
+            cur_lba,
+            bak_lba,
+            first_usable,
+            last_usable,
+            disk_guid,
+            ent_lba,
+            128,
+            128,
+            ent_crc,
+        )
+        crc = zlib.crc32(hdr[:92]) & 0xFFFFFFFF
+        struct.pack_into("<I", hdr, 16, crc)
+        return bytes(hdr)
+
+    f.seek(1 * 512)
+    f.write(make_hdr(1, total_sectors - 1, 2))
+    f.seek(2 * 512)
+    f.write(entries)
+    f.seek((total_sectors - 33) * 512)
+    f.write(entries)
+    f.seek((total_sectors - 1) * 512)
+    f.write(make_hdr(total_sectors - 1, 1, total_sectors - 33))
+
+
 def build_vhd_footer(disk_bytes: int) -> bytes:
     total_sectors = disk_bytes // 512
     if total_sectors > 65535 * 16 * 255:
@@ -466,11 +700,12 @@ def create_fat32_image(img_path: Path, size_mb: int = 36) -> None:
         f.write(build_vhd_footer(disk_bytes))
 
 
-def build_all() -> Path:
+def build_all(boot_mode: str = "bios") -> Path:
     llvm_bin = detect_llvm_bin()
     nasm = resolve_tool("NASM", "nasm")
     clangxx = resolve_tool("CLANGXX", "clang++", llvm_bin)
     lld = resolve_tool("LLD", "ld.lld", llvm_bin)
+    lld_link = resolve_tool("LLD_LINK", "lld-link", llvm_bin)
     objcopy = resolve_tool("OBJCOPY", "llvm-objcopy", llvm_bin)
     ar = resolve_tool("AR", "llvm-ar", llvm_bin)
 
@@ -478,45 +713,77 @@ def build_all() -> Path:
     OBJ_DIR.mkdir(parents=True, exist_ok=True)
     USER_BUILD.mkdir(parents=True, exist_ok=True)
 
-    # 1. Bootloader
+    # 1. Bootloader (BIOS or UEFI)
     stage1_bin = BUILD_DIR / "stage1.bin"
     stage2_elf = BUILD_DIR / "cposload.elf"
     stage2_bin = BUILD_DIR / "stage2.bin"
     cposload_entry_o = BUILD_DIR / "cposload_entry.o"
     cposload_o = BUILD_DIR / "cposload.o"
+    bootx64_efi = BUILD_DIR / "BOOTX64.EFI"
 
-    boot_cflags = [
-        "--target=i386-unknown-none-elf",
-        "-m32",
-        "-std=gnu++17",
-        "-ffreestanding",
-        "-fno-exceptions",
-        "-fno-rtti",
-        "-fno-pie",
-        "-mno-mmx",
-        "-mno-sse",
-        "-mno-sse2",
-        "-Os",
-        "-Wall",
-        "-Wextra",
-        f"-I{ROOT}",
-        f"-I{ROOT / 'common'}",
-        "-fno-builtin",
-    ]
+    if boot_mode == "bios":
+        boot_cflags = [
+            "--target=i386-unknown-none-elf",
+            "-m32",
+            "-std=gnu++17",
+            "-ffreestanding",
+            "-fno-exceptions",
+            "-fno-rtti",
+            "-fno-pie",
+            "-mno-mmx",
+            "-mno-sse",
+            "-mno-sse2",
+            "-Os",
+            "-Wall",
+            "-Wextra",
+            f"-I{ROOT}",
+            f"-I{ROOT / 'common'}",
+            "-fno-builtin",
+        ]
 
-    if needs_rebuild(BOOT_DIR / "stage1.asm", stage1_bin):
-        run([nasm, "-f", "bin", str(BOOT_DIR / "stage1.asm"), "-o", str(stage1_bin)])
-    if needs_rebuild(BOOT_DIR / "cposload_entry.asm", cposload_entry_o):
-        run([nasm, "-f", "elf32", str(BOOT_DIR / "cposload_entry.asm"), "-o", str(cposload_entry_o)])
-    compile_cxx(clangxx, boot_cflags, BOOT_DIR / "cposload.cpp", cposload_o)
-    if needs_rebuild(cposload_o, stage2_elf, [cposload_entry_o, BOOT_DIR / "cposload.ld"]):
-        run([
-            lld, "-m", "elf_i386", "-nostdlib", "--no-pie",
-            "-T", str(BOOT_DIR / "cposload.ld"),
-            str(cposload_entry_o), str(cposload_o), "-o", str(stage2_elf),
-        ])
-    if needs_rebuild(stage2_elf, stage2_bin):
-        run([objcopy, "-O", "binary", str(stage2_elf), str(stage2_bin)])
+        if needs_rebuild(BOOT_DIR / "stage1.asm", stage1_bin):
+            run([nasm, "-f", "bin", str(BOOT_DIR / "stage1.asm"), "-o", str(stage1_bin)])
+        if needs_rebuild(BOOT_DIR / "cposload_entry.asm", cposload_entry_o):
+            run([nasm, "-f", "elf32", str(BOOT_DIR / "cposload_entry.asm"), "-o", str(cposload_entry_o)])
+        compile_cxx(clangxx, boot_cflags, BOOT_DIR / "cposload.cpp", cposload_o)
+        if needs_rebuild(cposload_o, stage2_elf, [cposload_entry_o, BOOT_DIR / "cposload.ld"]):
+            run([
+                lld, "-m", "elf_i386", "-nostdlib", "--no-pie",
+                "-T", str(BOOT_DIR / "cposload.ld"),
+                str(cposload_entry_o), str(cposload_o), "-o", str(stage2_elf),
+            ])
+        if needs_rebuild(stage2_elf, stage2_bin):
+            run([objcopy, "-O", "binary", str(stage2_elf), str(stage2_bin)])
+    else:
+        uefi_o = BUILD_DIR / "uefi_boot.o"
+        uefi_cxxflags = [
+            "--target=x86_64-unknown-windows",
+            "-std=gnu++17",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-exceptions",
+            "-fno-rtti",
+            "-fno-stack-protector",
+            "-fno-stack-check",
+            "-mno-stack-arg-probe",
+            "-fshort-wchar",
+            "-mno-red-zone",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            f"-I{ROOT}",
+            f"-I{ROOT / 'common'}",
+        ]
+        compile_cxx(clangxx, uefi_cxxflags, BOOT_DIR / "uefi" / "main.cpp", uefi_o)
+        if needs_rebuild(uefi_o, bootx64_efi):
+            run([
+                lld_link,
+                "/subsystem:efi_application",
+                "/entry:efi_main",
+                "/nodefaultlib",
+                f"/out:{bootx64_efi}",
+                str(uefi_o),
+            ])
 
     # 2. Auto-discover kernel sources
     kernel_cxxflags = [
@@ -639,10 +906,7 @@ def build_all() -> Path:
             run([lld, "-T", str(user_ld), "-o", str(elf), str(crt0_obj), str(obj), str(libc_a)])
         drv_elfs[name] = elf
 
-    # 4. Pack 32 MiB CPFS disk image
-    img_path = BUILD_DIR / "disk.img"
-    total_blocks = (DISK_SIZE_BYTES - (START_LBA * 512)) // BLOCK_SIZE
-
+    # 4. Pack disk image (BIOS MBR+CPFS or UEFI GPT+ESP+CPFS)
     cpfs_files: dict[str, Path] = {
         "cpos/system/cposkrnl.bin": kernel_bin,
         "cpos/system/fonts/ui.ttf": ASSETS_DIR / "fonts/Inter-Regular.ttf",
@@ -662,17 +926,6 @@ def build_all() -> Path:
         for bmp in sorted(wall_dir.glob("*.bmp")):
             cpfs_files[f"cpos/wallpapers/{bmp.name}"] = bmp
 
-    core_app_paths = {
-        "login": "cpos/system/login.elf",
-        "desktop": "cpos/system/desktop.elf",
-        "file_manager": "cpos/fm.elf",
-        "terminal": "cpos/system/terminal.elf",
-        "system_monitor": "cpos/system/sysmon.elf",
-        "about": "cpos/system/about.elf",
-        "settings": "cpos/system/settings.elf",
-        "text_editor": "cpos/system/editor.elf",
-        "calc": "cpos/system/calc.elf",
-    }
     core_app_paths = {
         "login": "cpos/system/login.elf",
         "desktop": "cpos/system/desktop.elf",
@@ -707,30 +960,49 @@ def build_all() -> Path:
     for name, elf_path in drv_elfs.items():
         cpfs_files[f"cpos/system/drivers/{name}.elf"] = elf_path
 
-    with open(img_path, "wb+") as f:
-        f.truncate(DISK_SIZE_BYTES)
-        f.seek(0)
-        f.write(stage1_bin.read_bytes())
-        f.seek(512)
-        f.write(stage2_bin.read_bytes())
+    cpfs_dirs = [
+        "cpos/system/drivers",
+        "cpos/system/fonts",
+        "cpos/system/cursors",
+        "cpos/wallpapers",
+        "cpos/icons",
+        "users",
+        "apps",
+    ]
 
-        write_cpfs_volume(
-            f,
-            start_lba=START_LBA,
-            total_blocks=total_blocks,
-            directories=[
-                "cpos/system/drivers",
-                "cpos/system/fonts",
-                "cpos/system/cursors",
-                "cpos/wallpapers",
-                "cpos/icons",
-                "users",
-                "apps",
-            ],
-            files=cpfs_files,
-        )
-
-    print(f"Built disk image: {img_path}")
+    if boot_mode == "uefi":
+        img_path = BUILD_DIR / "disk-uefi.img"
+        disk_bytes = UEFI_DISK_SECTORS * 512
+        cpfs_blocks = (UEFI_CPFS_SECTORS * 512) // BLOCK_SIZE
+        with open(img_path, "wb+") as f:
+            f.truncate(disk_bytes)
+            write_gpt(f, UEFI_DISK_SECTORS)
+            write_fat32_esp(f, UEFI_ESP_START_LBA, UEFI_ESP_SECTORS, bootx64_efi, kernel_bin)
+            write_cpfs_volume(
+                f,
+                start_lba=UEFI_CPFS_START_LBA,
+                total_blocks=cpfs_blocks,
+                directories=cpfs_dirs,
+                files=cpfs_files,
+            )
+        print(f"Built UEFI GPT disk image: {img_path}")
+    else:
+        img_path = BUILD_DIR / "disk.img"
+        total_blocks = (DISK_SIZE_BYTES - (START_LBA * 512)) // BLOCK_SIZE
+        with open(img_path, "wb+") as f:
+            f.truncate(DISK_SIZE_BYTES)
+            f.seek(0)
+            f.write(stage1_bin.read_bytes())
+            f.seek(512)
+            f.write(stage2_bin.read_bytes())
+            write_cpfs_volume(
+                f,
+                start_lba=START_LBA,
+                total_blocks=total_blocks,
+                directories=cpfs_dirs,
+                files=cpfs_files,
+            )
+        print(f"Built BIOS disk image: {img_path}")
 
     # 5. Create persistent 36 MiB FAT32 VHD test disk if missing
     fat_img = BUILD_DIR / "fat32.vhd"
@@ -741,7 +1013,7 @@ def build_all() -> Path:
     return img_path
 
 
-def run_qemu(img_path: Path) -> None:
+def run_qemu(img_path: Path, boot_mode: str = "bios") -> None:
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
     sys_name = platform.system()
     machine = platform.machine().lower()
@@ -761,6 +1033,10 @@ def run_qemu(img_path: Path) -> None:
         "-rtc", "base=utc",
     ]
 
+    if boot_mode == "uefi":
+        ovmf = find_ovmf_code(qemu)
+        cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}"]
+
     if sys_name == "Windows":
         cmd += ["-accel", "whpx,kernel-irqchip=off", "-audiodev", "dsound,id=snd0", "-device", "AC97,audiodev=snd0"]
     elif sys_name == "Darwin":
@@ -779,6 +1055,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="ComputiOS cross-platform build system")
     parser.add_argument("--run", action="store_true", help="Launch QEMU after building")
     parser.add_argument("--clean", action="store_true", help="Remove build artifacts and exit")
+    parser.add_argument(
+        "--boot",
+        choices=["bios", "uefi"],
+        default="bios",
+        help="Boot firmware target (bios or uefi)",
+    )
     args = parser.parse_args()
 
     if args.clean:
@@ -787,9 +1069,9 @@ def main() -> int:
         print("Cleaned build directory.")
         return 0
 
-    img_path = build_all()
+    img_path = build_all(args.boot)
     if args.run:
-        run_qemu(img_path)
+        run_qemu(img_path, args.boot)
     return 0
 
 

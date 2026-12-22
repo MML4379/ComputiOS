@@ -37,6 +37,7 @@ namespace {
     } __attribute__((packed));
 
     acpi::MadtInfo g_madt{};
+    uint64_t g_rsdp_hint = 0;
 
     bool checksum_ok(const void* ptr, uint64_t len) {
         const auto* b = reinterpret_cast<const uint8_t*>(ptr);
@@ -50,18 +51,29 @@ namespace {
         return true;
     }
 
+    const RsdpV2* check_rsdp(uint64_t addr) {
+        if (addr == 0) return nullptr;
+        const auto* r = reinterpret_cast<const RsdpV2*>(addr);
+        if (!sig_eq(r->v1.sig, "RSD PTR ", 8)) return nullptr;
+        if (!checksum_ok(&r->v1, sizeof(RsdpV1))) return nullptr;
+        if (r->v1.revision >= 2) {
+            if (r->length < sizeof(RsdpV2) || !checksum_ok(r, r->length)) return nullptr;
+        }
+        return r;
+    }
+
     const RsdpV2* scan_rsdp_range(uint64_t start, uint64_t end) {
         for (uint64_t addr = start; addr < end; addr += 16) {
-            const auto* r = reinterpret_cast<const RsdpV2*>(addr);
-            if (!sig_eq(r->v1.sig, "RSD PTR ", 8)) continue;
-            if (!checksum_ok(&r->v1, sizeof(RsdpV1))) continue;
-            if (r->v1.revision >= 2 && !checksum_ok(r, sizeof(RsdpV2))) continue;
-            return r;
+            if (auto* r = check_rsdp(addr)) return r;
         }
         return nullptr;
     }
 
     const RsdpV2* find_rsdp() {
+        if (g_rsdp_hint != 0) {
+            if (auto* r = check_rsdp(g_rsdp_hint)) return r;
+            kputs("ACPI: Bootloader RSDP hint invalid, falling back to BIOS scan");
+        }
         uint16_t ebda_seg = *reinterpret_cast<const uint16_t*>(0x040EULL);
         uint64_t ebda_base = (uint64_t)ebda_seg << 4;
         if (ebda_base >= 0x80000 && ebda_base < 0xA0000) {
@@ -73,8 +85,9 @@ namespace {
     const SdtHeader* find_table(const RsdpV2* rsdp, const char* sig) {
         bool use_xsdt = (rsdp->v1.revision >= 2 && rsdp->xsdt_addr != 0);
         uint64_t root_phys = use_xsdt ? rsdp->xsdt_addr : (uint64_t)rsdp->v1.rsdt_addr;
+        if (root_phys == 0) return nullptr;
         const auto* root = reinterpret_cast<const SdtHeader*>(root_phys);
-        if (!root || !checksum_ok(root, root->length)) return nullptr;
+        if (root->length < sizeof(SdtHeader) || !checksum_ok(root, root->length)) return nullptr;
 
         uint64_t entry_size = use_xsdt ? 8 : 4;
         uint64_t count = (root->length - sizeof(SdtHeader)) / entry_size;
@@ -84,8 +97,9 @@ namespace {
             uint64_t phys = use_xsdt
                 ? *reinterpret_cast<const uint64_t*>(entries + i * 8)
                 : *reinterpret_cast<const uint32_t*>(entries + i * 4);
+            if (phys == 0) continue;
             const auto* tbl = reinterpret_cast<const SdtHeader*>(phys);
-            if (tbl && sig_eq(tbl->sig, sig, 4) && checksum_ok(tbl, tbl->length)) {
+            if (sig_eq(tbl->sig, sig, 4) && tbl->length >= sizeof(SdtHeader) && checksum_ok(tbl, tbl->length)) {
                 return tbl;
             }
         }
@@ -94,7 +108,13 @@ namespace {
 }
 
 namespace acpi {
-    bool init() {
+    void set_rsdp_hint(uint64_t phys) {
+        g_rsdp_hint = phys;
+    }
+
+    bool init(uint64_t rsdp_hint) {
+        if (rsdp_hint != 0) g_rsdp_hint = rsdp_hint;
+
         g_madt = {};
         g_madt.lapic_phys = 0xFEE00000ULL;
         g_madt.ioapic_phys = 0xFEC00000ULL;

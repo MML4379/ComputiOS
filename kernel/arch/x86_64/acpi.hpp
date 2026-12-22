@@ -21,6 +21,7 @@ namespace acpi {
         IsoEntry iso[16];
     };
 
-    bool init();
+    void set_rsdp_hint(uint64_t phys);
+    bool init(uint64_t rsdp_hint = 0);
     const MadtInfo& madt();
 }

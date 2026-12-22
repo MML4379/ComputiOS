@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <common/stop_codes.hpp>
 #include <common/font8x16.hpp>
+#include <common/boot_info.hpp>
 
 extern "C" uint32_t bios_read_block(uint32_t lba_lo, uint32_t lba_hi);
 extern "C" [[noreturn]] void enter_long_mode(uint32_t p4_phys, uint32_t kernel_entry, uint32_t fb_info_phys);
@@ -230,6 +231,12 @@ namespace {
         *out = cur;
         return true;
     }
+
+    auto* bi = reinterpret_cast<boot::BootInfo*>(FB_INFO_PHYS);
+    bi->magic = boot::BOOT_INFO_MAGIC;
+    bi->flags = 0;
+    bi->acpi_rsdp_phys = boot::CPFS_BIOS_START_LBA ? 0 : 0; // 0 = kernel scans BIOS ROM
+    bi->cpfs_start_lba = boot::CPFS_BIOS_START_LBA;
 
     void setup_page_tables() {
         auto* p4 = reinterpret_cast<uint64_t*>(P4_PHYS);

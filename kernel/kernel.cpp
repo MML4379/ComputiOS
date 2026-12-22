@@ -3,6 +3,7 @@
 
 #include "kernel.hpp"
 #include "panic.hpp"
+#include <common/boot_info.hpp>
 #include <arch/x86_64/gdt.hpp>
 #include <arch/x86_64/tss.hpp>
 #include <libk/kprint.hpp>
@@ -45,23 +46,6 @@ extern "C" {
     void tss_flush();
 }
 
-struct BootFramebuffer {
-    uint64_t phys_base;
-    uint32_t width;
-    uint32_t height;
-    uint32_t pitch;
-    uint32_t bpp;
-    uint32_t format;
-} __attribute__((packed));
-
-BootFramebuffer boot_fb;
-
-struct BootInfo {
-    BootFramebuffer* fb;
-};
-
-BootInfo* bootinfo = (BootInfo*)FB_INFO_PHYS;
-
 extern "C" void enter_usermode(uint64_t rip, uint64_t rsp);
 
 static void enable_sse() {
@@ -82,6 +66,13 @@ extern "C" void kernel_main() {
     // 0. Enable SSE
     enable_sse();
 
+    // Snapshot boot handoff info before any early memory init
+    boot::BootInfo bi = *reinterpret_cast<const boot::BootInfo*>(FB_INFO_PHYS);
+    bool has_ext = (bi.magic == boot::BOOT_INFO_MAGIC);
+    bool is_uefi = has_ext && ((bi.flags & boot::BOOT_FLAG_UEFI) != 0);
+    uint64_t cpfs_start_lba = (has_ext && bi.cpfs_start_lba != 0) ? bi.cpfs_start_lba : boot::CPFS_BIOS_START_LBA;
+    uint64_t acpi_rsdp_phys = has_ext ? bi.acpi_rsdp_phys : 0;
+
     // 1. CPU state
     gdt_init();
     idt_init();
@@ -91,6 +82,8 @@ extern "C" void kernel_main() {
     kputs("CPOSKRNL: Getting Ready...");
     kputs("CPOSKRNL: GDT, TSS & IDT initialized.");
     kputs("CPOSKRNL: Logging to Serial Port COM1.");
+    kputs(is_uefi ? "CPOSKRNL: Boot firmware: UEFI" : "CPOSKRNL: Boot firmware: Legacy BIOS");
+    kprintf("CPOSKRNL: CPFS LBA=0x%x ACPI RSDP=0x%x\n", (uint32_t)cpfs_start_lba, (uint32_t)acpi_rsdp_phys);
 
     // 3. Memory
     pmm::init();
@@ -99,18 +92,18 @@ extern "C" void kernel_main() {
     kputs("CPOSKRNL: Memory Management System initialized.");
 
     // 3b. Early Graphics + Boot Splash
-    auto* fb = reinterpret_cast<BootFramebuffer*>(FB_INFO_PHYS);
     if (!gfx::init(reinterpret_cast<gfx::FramebufferInfo*>(FB_INFO_PHYS))) {
         kputs("CPOS_GFX: Initialization failed!");
         while (1) asm volatile("hlt");
     }
-    boot_splash::init(gfx::get_lfb(), fb->width, fb->height, fb->pitch);
+    boot_splash::init(gfx::get_lfb(), bi.width, bi.height, bi.pitch);
     boot_splash::set_progress(15);
 
     // Object Manager Initialization
     obmgr::ob_init_namespace();
 
     // 4. Interrupt routing
+    acpi::set_rsdp_hint(acpi_rsdp_phys);
     pic_remap();
     if (!apic::init(1000)) {
         // fallback to PIC if APIC bring up fails
@@ -170,7 +163,7 @@ extern "C" void kernel_main() {
 
     // 8. Filesystems
     vfs::init();
-    if (!cpfs::mount(0, 2048, "1:/")) {
+    if (!cpfs::mount(0, cpfs_start_lba, "1:/")) {
         kputs("CPOSKRNL: Failed to mount root volume '1:/'!");
     }
     if (!fat32::mount(1, 0, "2:/")) {

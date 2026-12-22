@@ -365,7 +365,7 @@ handoff_jump:
         "mov %%cx, %%ss\n"
         "mov %%cx, %%fs\n"
         "mov %%cx, %%gs\n"
-        "mov $0x9F000, %%rsp\n"
+        "mov $0x7E000, %%rsp\n"
         "xor %%rbp, %%rbp\n"
         "pushq $0x18\n"
         "pushq %%rbx\n"

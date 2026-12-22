@@ -568,52 +568,72 @@ namespace cpos::ui {
         switch (accent) {
             case AccentColor::Red:
                 p.accent_primary = 0xCF2E2E;
-                p.accent_hover   = 0xE84848;
-                p.accent_text    = 0xFFFFFF;
+                p.accent_hover = 0xE84848;
+                p.accent_text = 0xFFFFFF;
                 break;
             case AccentColor::Green:
                 p.accent_primary = 0x239646;
-                p.accent_hover   = 0x34B35B;
-                p.accent_text    = 0xFFFFFF;
+                p.accent_hover = 0x34B35B;
+                p.accent_text = 0xFFFFFF;
                 break;
             case AccentColor::Purple:
                 p.accent_primary = 0x7A44E3;
-                p.accent_hover   = 0x9362F2;
-                p.accent_text    = 0xFFFFFF;
+                p.accent_hover = 0x9362F2;
+                p.accent_text = 0xFFFFFF;
+                break;
+            case AccentColor::Orange:
+                p.accent_primary = 0xEA580C;
+                p.accent_hover = 0xF97316;
+                p.accent_text = 0xFFFFFF;
+                break;
+            case AccentColor::Teal:
+                p.accent_primary = 0x0D9488;
+                p.accent_hover = 0x14B8A6;
+                p.accent_text = 0xFFFFFF;
+                break;
+            case AccentColor::Pink:
+                p.accent_primary = 0xDB2777;
+                p.accent_hover = 0xEC4899;
+                p.accent_text = 0xFFFFFF;
+                break;
+            case AccentColor::Gold:
+                p.accent_primary = 0xCA8A04;
+                p.accent_hover = 0xEAB308;
+                p.accent_text = 0xFFFFFF;
                 break;
             case AccentColor::Blue:
             default:
                 p.accent_primary = 0x2882DC;
-                p.accent_hover   = 0x459EF5;
-                p.accent_text    = 0xFFFFFF;
+                p.accent_hover = 0x459EF5;
+                p.accent_text = 0xFFFFFF;
                 break;
         }
 
         if (mode == ThemeMode::Light) {
-            p.wall_top       = 0xDCE8F5;
-            p.wall_bot       = 0xC2D6EB;
-            p.bar_bg         = 0xEEF4FA;
-            p.bar_border     = 0xB8CBE0;
-            p.win_bg         = 0xF2F6FA;
-            p.sidebar_bg     = 0xE4EDF6;
-            p.card_bg        = 0xF8FBFE;
-            p.row_hover      = 0xDCEAF7;
-            p.row_selected   = blend_rgb(p.accent_primary, 0xFFFFFF, 55);
-            p.border         = 0xB4C8DF;
-            p.text_primary   = 0x0F1C2B;
+            p.wall_top = 0xDCE8F5;
+            p.wall_bot = 0xC2D6EB;
+            p.bar_bg = 0xEEF4FA;
+            p.bar_border = 0xB8CBE0;
+            p.win_bg = 0xF2F6FA;
+            p.sidebar_bg = 0xE4EDF6;
+            p.card_bg = 0xF8FBFE;
+            p.row_hover = 0xDCEAF7;
+            p.row_selected = blend_rgb(p.accent_primary, 0xFFFFFF, 55);
+            p.border = 0xB4C8DF;
+            p.text_primary = 0x0F1C2B;
             p.text_secondary = 0x4A627A;
         } else {
-            p.wall_top       = 0x101926;
-            p.wall_bot       = 0x0A1018;
-            p.bar_bg         = 0x0E1826;
-            p.bar_border     = 0x263B54;
-            p.win_bg         = 0x0E1621;
-            p.sidebar_bg     = 0x0A111A;
-            p.card_bg        = 0x131F2E;
-            p.row_hover      = 0x1B2D42;
-            p.row_selected   = blend_rgb(p.accent_primary, 0x0E1621, 95);
-            p.border         = 0x2B4059;
-            p.text_primary   = 0xF3F6FA;
+            p.wall_top = 0x101926;
+            p.wall_bot = 0x0A1018;
+            p.bar_bg = 0x0E1826;
+            p.bar_border = 0x263B54;
+            p.win_bg = 0x0E1621;
+            p.sidebar_bg = 0x0A111A;
+            p.card_bg = 0x131F2E;
+            p.row_hover = 0x1B2D42;
+            p.row_selected = blend_rgb(p.accent_primary, 0x0E1621, 95);
+            p.border = 0x2B4059;
+            p.text_primary = 0xF3F6FA;
             p.text_secondary = 0x9CB2C9;
         }
 
@@ -813,6 +833,10 @@ namespace cpos::ui {
                 if (contains(buf, "accent=red")) accent = AccentColor::Red;
                 else if (contains(buf, "accent=green")) accent = AccentColor::Green;
                 else if (contains(buf, "accent=purple")) accent = AccentColor::Purple;
+                else if (contains(buf, "accent=orange")) accent = AccentColor::Orange;
+                else if (contains(buf, "accent=teal")) accent = AccentColor::Teal;
+                else if (contains(buf, "accent=pink")) accent = AccentColor::Pink;
+                else if (contains(buf, "accent=gold")) accent = AccentColor::Gold;
                 else if (contains(buf, "accent=blue")) accent = AccentColor::Blue;
             }
         }
@@ -828,6 +852,10 @@ namespace cpos::ui {
         if (accent == AccentColor::Red) a_str = "red";
         else if (accent == AccentColor::Green) a_str = "green";
         else if (accent == AccentColor::Purple) a_str = "purple";
+        else if (accent == AccentColor::Orange) a_str = "orange";
+        else if (accent == AccentColor::Teal) a_str = "teal";
+        else if (accent == AccentColor::Pink) a_str = "pink";
+        else if (accent == AccentColor::Gold) a_str = "gold";
 
         char line[64] = {};
         int p = 0;
@@ -846,6 +874,61 @@ namespace cpos::ui {
         if (fd < 0) return false;
         int64_t w = sys::write((int)fd, line, (uint64_t)p);
         sys::close((int)fd);
+        return w == p;
+    }
+
+    bool load_wallpaper_config(char* out_path, int max_len) {
+        if (!out_path || max_len <= 1) return false;
+        const char* fallback = "1:/cpos/wallpapers/lake.bmp";
+
+        int64_t fd = sys::open("1:/cpos/system/wallpaper.cfg", sys::O_READ);
+        if (fd >= 0) {
+            char buf[160] = {};
+            int64_t n = sys::read((uint64_t)fd, buf, sizeof(buf) - 1);
+            sys::close((uint64_t)fd);
+            if (n > 0) {
+                buf[n] = '\0';
+                const char* key = "wallpaper=";
+                const char* p = buf;
+                while (*p) {
+                    if (strncmp(p, key, 10) == 0) {
+                        p += 10;
+                        int i = 0;
+                        while (p[i] && p[i] != '\n' && p[i] != '\r' && i < max_len - 1) {
+                            out_path[i] = p[i];
+                            i++;
+                        }
+                        out_path[i] = '\0';
+                        if (i > 0) return true;
+                        break;
+                    }
+                    while (*p && *p != '\n') p++;
+                    if (*p == '\n') p++;
+                }
+            }
+        }
+
+        int i = 0;
+        for (; fallback[i] && i < max_len - 1; i++) out_path[i] = fallback[i];
+        out_path[i] = '\0';
+        return false;
+    }
+
+    bool save_wallpaper_config(const char* path) {
+        if (!path || !path[0]) return false;
+        char buf[160] = {};
+        int p = 0;
+        const char* key = "wallpaper=";
+        for (int i = 0; key[i] && p < (int)sizeof(buf) - 2; i++) buf[p++] = key[i];
+        for (int i = 0; path[i] && p < (int)sizeof(buf) - 2; i++) buf[p++] = path[i];
+        buf[p++] = '\n';
+        buf[p] = '\0';
+
+        int64_t fd = sys::open("1:/cpos/system/wallpaper.cfg",
+                               sys::O_WRITE | sys::O_CREATE | sys::O_TRUNC);
+        if (fd < 0) return false;
+        int64_t w = sys::write((uint64_t)fd, buf, (uint64_t)p);
+        sys::close((uint64_t)fd);
         return w == p;
     }
 
@@ -935,7 +1018,7 @@ namespace cpos::ui {
             return false;
         }
 
-        constexpr uint32_t TARGET_BUF = 65536;
+        constexpr uint32_t TARGET_BUF = 8388608; // 8 MiB, 64KiB was not going to cut it and I am not waiting 30 seconds for a 10MiB bitmap to load
         uint32_t rows_per_chunk = TARGET_BUF / row_stride;
         if (rows_per_chunk < 1) rows_per_chunk = 1;
         if (rows_per_chunk > (uint32_t)h) rows_per_chunk = (uint32_t)h;
@@ -954,6 +1037,8 @@ namespace cpos::ui {
             int32_t batch = h - y_done;
             if ((uint32_t)batch > rows_per_chunk) batch = (int32_t)rows_per_chunk;
             size_t need = (size_t)batch * (size_t)row_stride;
+            bool standard_bgra = (bpp == 32 && r_mask == 0x00FF0000u && g_mask == 0x0000FF00u &&
+                      b_mask == 0x000000FFu && a_mask == 0xFF000000u);
 
             if (!read_exact((uint64_t)fd, row_buf, need)) {
                 sys::munmap(row_buf, chunk_bytes);
@@ -969,6 +1054,25 @@ namespace cpos::ui {
                 uint32_t* drow = pixels + (uint64_t)dst_y * (uint64_t)w;
 
                 if (bpp == 32) {
+                    if (standard_bgra) {
+                        const uint32_t* s32 = reinterpret_cast<const uint32_t*>(srow);
+                        for (int32_t x = 0; x < w; x++) {
+                            uint32_t px = s32[x];
+                            if ((px & 0xFF000000u) != 0) has_any_alpha = true;
+                            drow[x] = px;
+                        }
+                    } else {
+                        for (int32_t x = 0; x < w; x++) {
+                            uint32_t px = rd_u32(srow + x * 4);
+                            uint8_t r = (uint8_t)((px & r_mask) >> r_sh);
+                            uint8_t g = (uint8_t)((px & g_mask) >> g_sh);
+                            uint8_t b = (uint8_t)((px & b_mask) >> b_sh);
+                            uint8_t a = a_mask ? (uint8_t)((px & a_mask) >> a_sh) : 255;
+                            if (a != 0) has_any_alpha = true;
+                            drow[x] = ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+                        }
+                    }
+
                     for (int32_t x = 0; x < w; x++) {
                         uint32_t px = rd_u32(srow + x * 4);
                         uint8_t r = (uint8_t)((px & r_mask) >> r_sh);

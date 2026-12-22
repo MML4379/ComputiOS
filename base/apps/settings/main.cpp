@@ -3,9 +3,29 @@
 #include <cpos/audio.hpp>
 
 namespace {
-    constexpr int32_t WIN_W = 660;
-    constexpr int32_t WIN_H = 430;
+    constexpr int32_t WIN_W = 720;
+    constexpr int32_t WIN_H = 520;
     constexpr int32_t SIDEBAR_W = 176;
+    constexpr int32_t STATUS_H = 30;
+
+    // Shared Personalization layout constants (used by both render and click hit-testing)
+    constexpr int32_t PANE_X = SIDEBAR_W + 18;
+    constexpr int32_t PANE_W = WIN_W - PANE_X - 18;
+
+    constexpr int32_t MODE_CARD_Y = 56;
+    constexpr int32_t MODE_BTN_Y  = 98;
+    constexpr int32_t MODE_BTN_W  = 136;
+    constexpr int32_t MODE_BTN_H  = 32;
+
+    constexpr int32_t ACC_CARD_Y  = 148;
+    constexpr int32_t ACC_GRID_Y  = 190;
+    constexpr int32_t ACC_GAP     = 10;
+    constexpr int32_t ACC_TILE_W  = (PANE_W - 28 - ACC_GAP * 3) / 4;
+    constexpr int32_t ACC_TILE_H  = 36;
+
+    constexpr int32_t WALL_CARD_Y = 286;
+    constexpr int32_t WALL_TAB_Y  = 326;
+    constexpr int32_t WALL_GRID_Y = 362;
 
     enum class Tab : int {
         Personalization = 0,
@@ -14,13 +34,66 @@ namespace {
         PowerAudio = 3
     };
 
+    enum class WallTab : int {
+        Scenes = 0,
+        Gradients = 1,
+        Solid = 2
+    };
+
     enum class InputFocus : int {
         None = 0,
         NewPassword = 1,
         NewUsername = 2
     };
 
+    struct AccentSwatch {
+        cpos::ui::AccentColor id;
+        const char* name;
+        uint32_t hex;
+    };
+
+    constexpr AccentSwatch ACCENTS[8] = {
+        { cpos::ui::AccentColor::Blue, "Blue", 0x2882DC },
+        { cpos::ui::AccentColor::Teal, "Teal", 0x0D9488 },
+        { cpos::ui::AccentColor::Green, "Green", 0x239646 },
+        { cpos::ui::AccentColor::Gold, "Gold", 0xCA8A04 },
+        { cpos::ui::AccentColor::Orange, "Orange", 0xEA580C },
+        { cpos::ui::AccentColor::Red, "Red", 0xCF2E2E },
+        { cpos::ui::AccentColor::Pink, "Pink", 0xDB2777 },
+        { cpos::ui::AccentColor::Purple, "Purple", 0x7A44E3 }
+    };
+
+    struct WallOption {
+        char label[28];
+        char value[128];
+        uint32_t c_top;
+        uint32_t c_bot;
+    };
+
+    constexpr WallOption GRAD_OPTS[6] = {
+        { "Beautiful Sky", "grad:2563EB:0A1931", 0x2563EB, 0x0A1931 },
+        { "Northern Teal", "grad:0D9488:0A192F", 0x0D9488, 0x0A192F },
+        { "Sunset", "grad:EA580C:3B0764", 0xEA580C, 0x3B0764 },
+        { "Royal Amethyst", "grad:7C3AED:1E1B4B", 0x7C3AED, 0x1E1B4B },
+        { "Emerald Mist", "grad:16A34A:052E16", 0x16A34A, 0x052E16 },
+        { "Steel Slate", "grad:64748B:0F172A", 0x64748B, 0x0F172A }
+    };
+
+    constexpr WallOption SOLID_OPTS[10] = {
+        { "Obsidian", "solid:0B1018", 0x0B1018, 0x0B1018 },
+        { "Navy", "solid:102542", 0x102542, 0x102542 },
+        { "Slate", "solid:273447", 0x273447, 0x273447 },
+        { "Teal", "solid:0F4C5C", 0x0F4C5C, 0x0F4C5C },
+        { "Forest", "solid:14452F", 0x14452F, 0x14452F },
+        { "Indigo", "solid:2B2D6E", 0x2B2D6E, 0x2B2D6E },
+        { "Plum", "solid:4A1D4D", 0x4A1D4D, 0x4A1D4D },
+        { "Crimson", "solid:6B1D2A", 0x6B1D2A, 0x6B1D2A },
+        { "Copper", "solid:6E3B1E", 0x6E3B1E, 0x6E3B1E },
+        { "Royalty", "solid:AB2230", 0xAB2230, 0xAB2230 }
+    };
+
     Tab g_tab = Tab::Personalization;
+    WallTab g_wall_tab = WallTab::Scenes;
     InputFocus g_focus = InputFocus::None;
     bool g_shift = false;
 
@@ -35,14 +108,27 @@ namespace {
     char g_status[96] = "Ready.";
 
     bool g_audio_enabled = true;
+    int32_t g_audio_volume = 67;
     char g_cpu_brand[49] = {};
+
+    WallOption g_scenes[6] = {};
+    int g_scene_count = 0;
+    char g_wall_path[128] = {};
 
     bool hit(int32_t mx, int32_t my, int32_t x, int32_t y, int32_t w, int32_t h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
     }
 
+    bool starts_with(const char* s, const char* pre) {
+        if (!s || !pre) return false;
+        for (int i = 0; pre[i]; i++) {
+            if (s[i] != pre[i]) return false;
+        }
+        return true;
+    }
+
     void append_str(char* buf, int& pos, int max_len, const char* s) {
-        for (int i = 0; s[i] && pos < max_len - 1; i++) buf[pos++] = s[i];
+        for (int i = 0; s && s[i] && pos < max_len - 1; i++) buf[pos++] = s[i];
         buf[pos] = '\0';
     }
 
@@ -90,14 +176,11 @@ namespace {
         }
     }
 
-    int32_t g_audio_volume = 67;
-
     void load_audio_cfg() {
         cpos::ui::load_audio_config(&g_audio_enabled, &g_audio_volume);
     }
 
     void save_audio_cfg() {
-        // Reload latest volume first in case the user dragged the top-bar slider
         bool dummy = true;
         cpos::ui::load_audio_config(&dummy, &g_audio_volume);
         cpos::ui::save_audio_config(g_audio_enabled, g_audio_volume);
@@ -111,20 +194,73 @@ namespace {
         }
     }
 
+    void load_wallpaper_options() {
+        g_scene_count = 0;
+        auto add_scene = [&](const char* label, const char* val, uint32_t top, uint32_t bot) {
+            if (g_scene_count >= 6) return;
+            WallOption& o = g_scenes[g_scene_count++];
+            cpos::gui::str_copy(o.label, label, sizeof(o.label));
+            cpos::gui::str_copy(o.value, val, sizeof(o.value));
+            o.c_top = top;
+            o.c_bot = bot;
+        };
+
+        static cpos::sys::DirEntry ents[8];
+        int64_t n = cpos::sys::readdir("1:/cpos/wallpapers", ents, 8);
+        for (int64_t i = 0; i < n && g_scene_count < 2; i++) {
+            if (ents[i].type == cpos::sys::TYPE_DIR) continue;
+            char full[128] = {};
+            int p = 0;
+            append_str(full, p, sizeof(full), "1:/cpos/wallpapers/");
+            append_str(full, p, sizeof(full), ents[i].name);
+
+            char lbl[28] = {};
+            cpos::gui::str_copy(lbl, ents[i].name, sizeof(lbl));
+            int len = cpos::gui::str_len(lbl);
+            if (len > 4 && lbl[len - 4] == '.') lbl[len - 4] = '\0';
+            if (lbl[0] >= 'a' && lbl[0] <= 'z') lbl[0] = static_cast<char>(lbl[0] - 'a' + 'A');
+            add_scene(lbl, full, 0x5680A8u, 0x162436u);
+        }
+
+        add_scene("Twilight Lake", "preset:twilight", 0x5B86ADu, 0x152230u);
+        add_scene("Aurora Glass", "preset:aurora",   0x1F8A8Au, 0x081B2Eu);
+        add_scene("Midnight", "preset:midnight", 0x26528Au, 0x0A101Au);
+        add_scene("Dusk Horizon", "preset:sunset",   0xC9646Au, 0x241B3Du);
+
+        cpos::ui::load_wallpaper_config(g_wall_path, sizeof(g_wall_path));
+        if (starts_with(g_wall_path, "grad:")) g_wall_tab = WallTab::Gradients;
+        else if (starts_with(g_wall_path, "solid:")) g_wall_tab = WallTab::Solid;
+        else g_wall_tab = WallTab::Scenes;
+    }
+
+    void broadcast_theme() {
+        cpos::sys::IpcMessage tm{};
+        tm.type = cpos::sys::MSG_THEME_CHANGED;
+        tm.a0 = static_cast<uint64_t>(g_mode);
+        tm.a1 = static_cast<uint64_t>(g_accent);
+        cpos::sys::ipc_send(cpos::sys::IPC_COMPOSITOR, &tm);
+    }
+
     void apply_theme(cpos::ui::ThemeMode m, cpos::ui::AccentColor a) {
         g_mode = m;
         g_accent = a;
         g_pal = cpos::ui::make_palette(g_mode, g_accent);
-        if (cpos::ui::save_appearance(g_mode, g_accent)) {
-            cpos::sys::IpcMessage tm{};
-            tm.type = cpos::sys::MSG_THEME_CHANGED;
-            tm.a0 = static_cast<uint64_t>(g_mode);
-            tm.a1 = static_cast<uint64_t>(g_accent);
-            cpos::sys::ipc_send(cpos::sys::IPC_COMPOSITOR, &tm);
-            cpos::gui::str_copy(g_status, "Saved appearance to 1:/cpos/system/theme.cfg.", sizeof(g_status));
-        } else {
-            cpos::gui::str_copy(g_status, "Failed to write theme.cfg.", sizeof(g_status));
-        }
+        bool saved = cpos::ui::save_appearance(g_mode, g_accent);
+        broadcast_theme();
+        cpos::gui::str_copy(g_status,
+            saved ? "Saved appearance to 1:/cpos/system/theme.cfg."
+                  : "Applied theme (failed to write theme.cfg).",
+            sizeof(g_status));
+    }
+
+    void apply_wallpaper(const char* path) {
+        cpos::gui::str_copy(g_wall_path, path, sizeof(g_wall_path));
+        bool saved = cpos::ui::save_wallpaper_config(g_wall_path);
+        broadcast_theme();
+        cpos::gui::str_copy(g_status,
+            saved ? "Updated desktop wallpaper."
+                  : "Failed to write wallpaper.cfg.",
+            sizeof(g_status));
     }
 
     void hash_password(const char* pw, char* out_hex) {
@@ -148,9 +284,7 @@ namespace {
     void save_password() {
         int len = cpos::gui::str_len(g_pass_buf);
         char hash[16] = {};
-        if (len > 0) {
-            hash_password(g_pass_buf, hash);
-        }
+        if (len > 0) hash_password(g_pass_buf, hash);
 
         char pass_path[160] = {};
         int p = 0;
@@ -161,10 +295,8 @@ namespace {
             cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
         if (fd >= 0) {
             int hlen = cpos::gui::str_len(hash);
-            if (hlen > 0) {
-                cpos::sys::write((int)fd, hash, (uint64_t)hlen);
-            }
-            cpos::sys::close((int)fd);
+            if (hlen > 0) cpos::sys::write((uint64_t)fd, hash, (uint64_t)hlen);
+            cpos::sys::close((uint64_t)fd);
             g_pass_buf[0] = '\0';
             g_focus = InputFocus::None;
             cpos::gui::str_copy(g_status,
@@ -184,7 +316,7 @@ namespace {
         for (int i = 0; i < len; i++) {
             char c = g_newuser_buf[i];
             bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                (c >= '0' && c <= '9') || c == '_' || c == '-';
+                      (c >= '0' && c <= '9') || c == '_' || c == '-';
             if (!ok) {
                 cpos::gui::str_copy(g_status, "Use letters, digits, underscore, or hyphen.", sizeof(g_status));
                 return;
@@ -223,8 +355,8 @@ namespace {
         if (fd >= 0) {
             char def_hash[16] = {};
             hash_password("cpos", def_hash);
-            cpos::sys::write((int)fd, def_hash, 8);
-            cpos::sys::close((int)fd);
+            cpos::sys::write((uint64_t)fd, def_hash, 8);
+            cpos::sys::close((uint64_t)fd);
         }
 
         cpos::gui::str_copy(g_status, "Created user '", sizeof(g_status));
@@ -264,15 +396,23 @@ namespace {
         }
     }
 
+    void draw_grad_preview(cpos::gui::Surface& s, int32_t x, int32_t y, int32_t w, int32_t h,
+                           uint32_t c_top, uint32_t c_bot) {
+        for (int32_t row = 0; row < h; row++) {
+            uint8_t t = (h > 1) ? static_cast<uint8_t>((row * 255) / (h - 1)) : 0;
+            uint32_t col = cpos::ui::blend_rgb(c_bot, c_top, t);
+            s.fill_rect(x, y + row, w, 1, col);
+        }
+    }
+
     void render(cpos::gui::Window& win, cpos::TrueTypeFont* font) {
         auto& s = win.surface;
         const auto& pal = g_pal;
         s.clear(pal.win_bg);
 
-        int32_t status_h = 30;
-        int32_t body_h   = WIN_H - status_h;
+        int32_t body_h = WIN_H - STATUS_H;
 
-        // Left navigation rail (Windows Control Panel category sidebar)
+        // Left navigation rail
         s.fill_rect(0, 0, SIDEBAR_W, body_h, pal.sidebar_bg);
         s.fill_rect(SIDEBAR_W, 0, 1, body_h, pal.border);
 
@@ -295,43 +435,95 @@ namespace {
                                  sel ? pal.text_primary : pal.text_secondary, 14.0f, 1);
         }
 
-        // Right content pane
-        int32_t cx = SIDEBAR_W + 18;
-        int32_t cw = WIN_W - cx - 18;
+        int32_t cx = PANE_X;
+        int32_t cw = PANE_W;
 
         if (g_tab == Tab::Personalization) {
-            cpos::ui::draw_label(s, font, cx, 16, "Appearance & Theme", pal.text_primary, 17.0f, 2);
-            cpos::ui::draw_label(s, font, cx, 38, "Customize window surfaces and highlight colors across ComputiOS.",
+            cpos::ui::draw_label(s, font, cx, 14, "Appearance & Theme", pal.text_primary, 17.0f, 2);
+            cpos::ui::draw_label(s, font, cx, 36, "Customize window surfaces, accent colors, and desktop background.",
                                  pal.text_secondary, 12.0f, 1);
 
-            cpos::ui::draw_card(s, font, pal, cx, 64, cw, 108, "Color Mode");
-            cpos::ui::draw_button(s, font, pal, cx + 16, 112, 130, 34, "Dark Mode",
+            // Card 1: Color Mode
+            cpos::ui::draw_card(s, font, pal, cx, MODE_CARD_Y, cw, 84, "Color Mode");
+            cpos::ui::draw_button(s, font, pal, cx + 14, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H, "Dark Mode",
                                   false, g_mode == cpos::ui::ThemeMode::Dark);
-            cpos::ui::draw_button(s, font, pal, cx + 160, 112, 130, 34, "Light Mode",
+            cpos::ui::draw_button(s, font, pal, cx + 162, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H, "Light Mode",
                                   false, g_mode == cpos::ui::ThemeMode::Light);
 
-            cpos::ui::draw_card(s, font, pal, cx, 186, cw, 136, "Accent Color");
-            struct Swatch { cpos::ui::AccentColor id; const char* name; uint32_t hex; };
-            Swatch swatches[4] = {
-                { cpos::ui::AccentColor::Blue,   "Blue",   0x2563EB },
-                { cpos::ui::AccentColor::Red,    "Red",    0xDC2626 },
-                { cpos::ui::AccentColor::Green,  "Green",  0x16A34A },
-                { cpos::ui::AccentColor::Purple, "Purple", 0x7C3AED }
-            };
+            // Card 2: Accent Color (8 swatches, 2x4 grid)
+            cpos::ui::draw_card(s, font, pal, cx, ACC_CARD_Y, cw, 130, "Accent Color");
+            for (int i = 0; i < 8; i++) {
+                int r = i / 4;
+                int c = i % 4;
+                int32_t sx = cx + 14 + c * (ACC_TILE_W + ACC_GAP);
+                int32_t sy = ACC_GRID_Y + r * (ACC_TILE_H + 8);
+                bool active = (g_accent == ACCENTS[i].id);
 
-            for (int i = 0; i < 4; i++) {
-                int32_t sx = cx + 16 + i * 106;
-                int32_t sy = 232;
-                bool active = (g_accent == swatches[i].id);
+                s.fill_rect(sx, sy, ACC_TILE_W, ACC_TILE_H, active ? pal.row_selected : pal.win_bg);
+                s.fill_rect(sx + 6, sy + 6, 24, 24, ACCENTS[i].hex);
+                s.draw_rect(sx + 6, sy + 6, 24, 24, active ? pal.text_primary : pal.border);
+                s.draw_rect(sx, sy, ACC_TILE_W, ACC_TILE_H, active ? pal.accent_primary : pal.border);
+                if (active) s.draw_rect(sx + 1, sy + 1, ACC_TILE_W - 2, ACC_TILE_H - 2, pal.accent_primary);
 
-                s.fill_rect(sx, sy, 94, 44, swatches[i].hex);
-                s.draw_rect(sx, sy, 94, 44, active ? pal.text_primary : pal.border);
-                if (active) {
-                    s.draw_rect(sx - 2, sy - 2, 98, 48, pal.text_primary);
+                cpos::ui::draw_label(s, font, sx + 38, sy + 10, ACCENTS[i].name, pal.text_primary, 13.0f, 1);
+            }
+
+            // Card 3: Desktop Wallpaper (Scenes / Gradients / Solid Color)
+            cpos::ui::draw_card(s, font, pal, cx, WALL_CARD_Y, cw, 194, "Desktop Wallpaper");
+
+            cpos::ui::draw_button(s, font, pal, cx + 14,  WALL_TAB_Y, 142, 26, "Pictures & Scenes",
+                                  false, g_wall_tab == WallTab::Scenes);
+            cpos::ui::draw_button(s, font, pal, cx + 164, WALL_TAB_Y, 104, 26, "Gradients",
+                                  false, g_wall_tab == WallTab::Gradients);
+            cpos::ui::draw_button(s, font, pal, cx + 276, WALL_TAB_Y, 108, 26, "Solid Color",
+                                  false, g_wall_tab == WallTab::Solid);
+
+            if (g_wall_tab == WallTab::Scenes || g_wall_tab == WallTab::Gradients) {
+                const WallOption* list = (g_wall_tab == WallTab::Scenes) ? g_scenes : GRAD_OPTS;
+                int count = (g_wall_tab == WallTab::Scenes) ? g_scene_count : 6;
+                int32_t gap = 10;
+                int32_t tile_w = (cw - 28 - gap * 2) / 3;
+                int32_t tile_h = 50;
+
+                for (int i = 0; i < count; i++) {
+                    int r = i / 3;
+                    int c = i % 3;
+                    int32_t wx = cx + 14 + c * (tile_w + gap);
+                    int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
+                    bool active = cpos::gui::str_eq(g_wall_path, list[i].value);
+
+                    s.fill_rect(wx, wy, tile_w, tile_h, active ? pal.row_selected : pal.win_bg);
+                    draw_grad_preview(s, wx + 6, wy + 6, tile_w - 12, 21, list[i].c_top, list[i].c_bot);
+                    s.draw_rect(wx + 6, wy + 6, tile_w - 12, 21, pal.border);
+                    s.draw_rect(wx, wy, tile_w, tile_h, active ? pal.accent_primary : pal.border);
+                    if (active) s.draw_rect(wx + 1, wy + 1, tile_w - 2, tile_h - 2, pal.accent_primary);
+
+                    int32_t lw = cpos::ui::measure_label(font, list[i].label, 12.5f, 1);
+                    cpos::ui::draw_label(s, font, wx + (tile_w - lw) / 2, wy + 31,
+                                         list[i].label, pal.text_primary, 12.5f, 1);
                 }
-                int32_t tw = cpos::ui::measure_label(font, swatches[i].name, 13.0f, 1);
-                cpos::ui::draw_label(s, font, sx + (94 - tw) / 2, sy + 52,
-                                     swatches[i].name, pal.text_primary, 13.0f, 1);
+            } else {
+                int32_t gap = 8;
+                int32_t tile_w = (cw - 28 - gap * 4) / 5;
+                int32_t tile_h = 50;
+
+                for (int i = 0; i < 10; i++) {
+                    int r = i / 5;
+                    int c = i % 5;
+                    int32_t wx = cx + 14 + c * (tile_w + gap);
+                    int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
+                    bool active = cpos::gui::str_eq(g_wall_path, SOLID_OPTS[i].value);
+
+                    s.fill_rect(wx, wy, tile_w, tile_h, active ? pal.row_selected : pal.win_bg);
+                    s.fill_rect(wx + 6, wy + 6, tile_w - 12, 21, SOLID_OPTS[i].c_top);
+                    s.draw_rect(wx + 6, wy + 6, tile_w - 12, 21, pal.border);
+                    s.draw_rect(wx, wy, tile_w, tile_h, active ? pal.accent_primary : pal.border);
+                    if (active) s.draw_rect(wx + 1, wy + 1, tile_w - 2, tile_h - 2, pal.accent_primary);
+
+                    int32_t lw = cpos::ui::measure_label(font, SOLID_OPTS[i].label, 12.0f, 1);
+                    cpos::ui::draw_label(s, font, wx + (tile_w - lw) / 2, wy + 31,
+                                         SOLID_OPTS[i].label, pal.text_primary, 12.0f, 1);
+                }
             }
         } else if (g_tab == Tab::Accounts) {
             cpos::ui::draw_label(s, font, cx, 16, "User Accounts", pal.text_primary, 17.0f, 2);
@@ -449,8 +641,8 @@ namespace {
         }
 
         // Bottom status bar
-        int32_t sy = WIN_H - status_h;
-        s.fill_rect(0, sy, WIN_W, status_h, pal.bar_bg);
+        int32_t sy = WIN_H - STATUS_H;
+        s.fill_rect(0, sy, WIN_W, STATUS_H, pal.bar_bg);
         s.fill_rect(0, sy, WIN_W, 1, pal.bar_border);
         cpos::ui::draw_label(s, font, 12, sy + 7, g_status, pal.text_secondary, 12.0f, 1);
 
@@ -473,19 +665,19 @@ int main() {
     cpos::gui::get_user_home(g_home_dir, sizeof(g_home_dir));
     read_cpu_brand(g_cpu_brand);
     load_audio_cfg();
+    load_wallpaper_options();
 
     render(win, font);
 
     cpos::sys::IpcMessage msg{};
     while (cpos::sys::ipc_recv(&msg, true) > 0) {
-        if (msg.type == cpos::sys::MSG_WIN_CLOSE && msg.a0 == win.win_id) {
-            break;
-        }
+        if (msg.type == cpos::sys::MSG_WIN_CLOSE && msg.a0 == win.win_id) break;
 
         if (msg.type == cpos::sys::MSG_THEME_CHANGED) {
             g_mode = static_cast<cpos::ui::ThemeMode>(msg.a0);
             g_accent = static_cast<cpos::ui::AccentColor>(msg.a1);
             g_pal = cpos::ui::make_palette(g_mode, g_accent);
+            cpos::ui::load_wallpaper_config(g_wall_path, sizeof(g_wall_path));
             render(win, font);
             continue;
         }
@@ -493,10 +685,7 @@ int main() {
         if (msg.type == cpos::sys::MSG_KEY_EVENT) {
             uint32_t code = (uint32_t)msg.a0;
             bool pressed  = (msg.a1 == 1);
-            if (code == 0x2A || code == 0x36) {
-                g_shift = pressed;
-                continue;
-            }
+            if (code == 0x2A || code == 0x36) { g_shift = pressed; continue; }
             if (!pressed || g_focus == InputFocus::None) continue;
 
             char* target = (g_focus == InputFocus::NewPassword) ? g_pass_buf : g_newuser_buf;
@@ -519,15 +708,14 @@ int main() {
         } else if (msg.type == cpos::sys::MSG_MOUSE_EVENT && msg.a3 == 1) {
             int32_t lx = (int32_t)msg.a0;
             int32_t ly = (int32_t)msg.a1;
-            int32_t cx = SIDEBAR_W + 18;
-            int32_t cw = WIN_W - cx - 18;
+            int32_t cx = PANE_X;
+            int32_t cw = PANE_W;
 
-            // Left sidebar category clicks
             if (lx < SIDEBAR_W) {
                 for (int i = 0; i < 4; i++) {
                     int32_t ny = 68 + i * 36;
                     if (hit(lx, ly, 8, ny, SIDEBAR_W - 16, 30)) {
-                        g_tab   = static_cast<Tab>(i);
+                        g_tab = static_cast<Tab>(i);
                         g_focus = InputFocus::None;
                         render(win, font);
                         break;
@@ -536,24 +724,64 @@ int main() {
                 continue;
             }
 
-            // Right pane clicks per tab
             if (g_tab == Tab::Personalization) {
-                if (hit(lx, ly, cx + 16, 112, 130, 34)) {
+                if (hit(lx, ly, cx + 14, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H)) {
                     apply_theme(cpos::ui::ThemeMode::Dark, g_accent);
-                } else if (hit(lx, ly, cx + 160, 112, 130, 34)) {
+                } else if (hit(lx, ly, cx + 162, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H)) {
                     apply_theme(cpos::ui::ThemeMode::Light, g_accent);
+                } else if (hit(lx, ly, cx + 14, WALL_TAB_Y, 142, 26)) {
+                    g_wall_tab = WallTab::Scenes;
+                } else if (hit(lx, ly, cx + 164, WALL_TAB_Y, 104, 26)) {
+                    g_wall_tab = WallTab::Gradients;
+                } else if (hit(lx, ly, cx + 276, WALL_TAB_Y, 108, 26)) {
+                    g_wall_tab = WallTab::Solid;
                 } else {
-                    cpos::ui::AccentColor ids[4] = {
-                        cpos::ui::AccentColor::Blue,
-                        cpos::ui::AccentColor::Red,
-                        cpos::ui::AccentColor::Green,
-                        cpos::ui::AccentColor::Purple
-                    };
-                    for (int i = 0; i < 4; i++) {
-                        int32_t sx = cx + 16 + i * 106;
-                        if (hit(lx, ly, sx, 232, 94, 44)) {
-                            apply_theme(g_mode, ids[i]);
+                    bool handled = false;
+                    // Accent Color 2x4 grid
+                    for (int i = 0; i < 8; i++) {
+                        int r = i / 4;
+                        int c = i % 4;
+                        int32_t sx = cx + 14 + c * (ACC_TILE_W + ACC_GAP);
+                        int32_t sy = ACC_GRID_Y + r * (ACC_TILE_H + 8);
+                        if (hit(lx, ly, sx, sy, ACC_TILE_W, ACC_TILE_H)) {
+                            apply_theme(g_mode, ACCENTS[i].id);
+                            handled = true;
                             break;
+                        }
+                    }
+
+                    // Wallpaper tiles
+                    if (!handled && ly >= WALL_GRID_Y) {
+                        if (g_wall_tab == WallTab::Scenes || g_wall_tab == WallTab::Gradients) {
+                            const WallOption* list = (g_wall_tab == WallTab::Scenes) ? g_scenes : GRAD_OPTS;
+                            int count = (g_wall_tab == WallTab::Scenes) ? g_scene_count : 6;
+                            int32_t gap = 10;
+                            int32_t tile_w = (cw - 28 - gap * 2) / 3;
+                            int32_t tile_h = 50;
+                            for (int i = 0; i < count; i++) {
+                                int r = i / 3;
+                                int c = i % 3;
+                                int32_t wx = cx + 14 + c * (tile_w + gap);
+                                int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
+                                if (hit(lx, ly, wx, wy, tile_w, tile_h)) {
+                                    apply_wallpaper(list[i].value);
+                                    break;
+                                }
+                            }
+                        } else {
+                            int32_t gap = 8;
+                            int32_t tile_w = (cw - 28 - gap * 4) / 5;
+                            int32_t tile_h = 50;
+                            for (int i = 0; i < 10; i++) {
+                                int r = i / 5;
+                                int c = i % 5;
+                                int32_t wx = cx + 14 + c * (tile_w + gap);
+                                int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
+                                if (hit(lx, ly, wx, wy, tile_w, tile_h)) {
+                                    apply_wallpaper(SOLID_OPTS[i].value);
+                                    break;
+                                }
+                            }
                         }
                     }
                 }

@@ -13,7 +13,11 @@ namespace cpos::ui {
         Blue = 0,
         Red = 1,
         Green = 2,
-        Purple = 3
+        Purple = 3,
+        Orange = 4,
+        Teal = 5,
+        Pink = 6,
+        Gold = 7
     };
 
     struct Palette {
@@ -69,6 +73,8 @@ namespace cpos::ui {
     Palette make_palette(ThemeMode mode, AccentColor accent);
     bool load_appearance(ThemeMode* out_mode, AccentColor* out_accent);
     bool save_appearance(ThemeMode mode, AccentColor accent);
+    bool load_wallpaper_config(char* out_path, int max_len);
+    bool save_wallpaper_config(const char* path);
 
     bool load_time_config(int32_t* out_tz_minutes, bool* out_use_24h);
     bool save_time_config(int32_t tz_minutes, bool use_24h);

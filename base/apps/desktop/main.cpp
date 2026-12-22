@@ -450,11 +450,34 @@ namespace {
         }
     }
 
-    // Build full-screen wallpaper once (tries lake.bmp, falls back to website twilight lake scene)
+    bool starts_with(const char* s, const char* pre) {
+        if (!s || !pre) return false;
+        for (int i = 0; pre[i]; i++) {
+            if (s[i] != pre[i]) return false;
+        }
+        return true;
+    }
+
+    bool parse_hex6(const char* s, uint32_t& out) {
+        if (!s) return false;
+        uint32_t v = 0;
+        for (int i = 0; i < 6; i++) {
+            char c = s[i];
+            uint32_t d;
+            if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') d = static_cast<uint32_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') d = static_cast<uint32_t>(c - 'A' + 10);
+            else return false;
+            v = (v << 4) | d;
+        }
+        out = v;
+        return true;
+    }
+
     void build_wallpaper(uint32_t* wall_buf, int32_t w, int32_t h, int32_t stride,
-                         cpos::ui::ThemeMode mode, const cpos::ui::Bitmap& wall_bmp) {
+                         cpos::ui::ThemeMode mode, const cpos::ui::Palette& pal,
+                         const char* wall_id, const cpos::ui::Bitmap& wall_bmp) {
         if (wall_bmp.valid()) {
-            // Cover-scale BMP to fill screen without squishing
             int64_t scale_x = ((int64_t)wall_bmp.width  << 16) / imax(1, w);
             int64_t scale_y = ((int64_t)wall_bmp.height << 16) / imax(1, h);
             int64_t step = (scale_x < scale_y) ? scale_x : scale_y;
@@ -475,8 +498,129 @@ namespace {
             return;
         }
 
-        // Procedural twilight lake-slate wallpaper matching the website hero photo
+        if (wall_id && starts_with(wall_id, "solid:")) {
+            uint32_t col = 0x0E1A2Au;
+            parse_hex6(wall_id + 6, col);
+            for (int32_t y = 0; y < h; y++) {
+                uint32_t* row = wall_buf + (uint64_t)y * stride;
+                for (int32_t x = 0; x < w; x++) row[x] = col;
+            }
+            return;
+        }
+
+        if (wall_id && starts_with(wall_id, "grad:")) {
+            uint32_t c0 = 0x2563EBu, c1 = 0x0A1931u;
+            if (parse_hex6(wall_id + 5, c0) && wall_id[11] == ':') {
+                parse_hex6(wall_id + 12, c1);
+            }
+            int32_t diag_max = imax(1, w + h);
+            for (int32_t y = 0; y < h; y++) {
+                uint32_t* row = wall_buf + (uint64_t)y * stride;
+                for (int32_t x = 0; x < w; x++) {
+                    uint32_t t = (uint32_t)(((x / 2 + y) * 255) / imax(1, w / 2 + h));
+                    uint32_t col = mix_rgb(c0, c1, t > 255u ? 255u : t);
+                    int32_t sheen = (x + y) - (diag_max * 35 / 100);
+                    if (sheen < 0) sheen = -sheen;
+                    int32_t span = imax(1, diag_max / 3);
+                    if (sheen < span) {
+                        uint32_t a = (uint32_t)(((span - sheen) * 32) / span);
+                        col = add_white(col, a);
+                    }
+                    row[x] = col;
+                }
+            }
+            return;
+        }
+
         bool light = (mode == cpos::ui::ThemeMode::Light);
+
+        // Preset: Aurora Glass (Vista-inspired teal/emerald/indigo glow)
+        if (wall_id && cpos::gui::str_eq(wall_id, "preset:aurora")) {
+            uint32_t c_top = light ? 0x1A6B8Au : 0x061322u;
+            uint32_t c_mid = light ? 0x3CB8A8u : 0x0D3D4Eu;
+            uint32_t c_bot = light ? 0x1E4E7Au : 0x040B14u;
+            uint32_t glow1 = light ? 0xA4FFF0u : 0x2CE6B8u;
+            uint32_t glow2 = light ? 0x80C8FFu : 0x2E7CF5u;
+
+            for (int32_t y = 0; y < h; y++) {
+                uint32_t* row = wall_buf + (uint64_t)y * stride;
+                int32_t ty = (y * 255) / imax(1, h);
+                uint32_t base = (ty < 128) ? mix_rgb(c_top, c_mid, (uint32_t)(ty * 2))
+                                           : mix_rgb(c_mid, c_bot, (uint32_t)((ty - 128) * 2));
+                for (int32_t x = 0; x < w; x++) {
+                    int32_t band1 = (h * 42) / 100 + ((x * 22) / imax(1, w)) - ((x * x) / imax(1, w * 4));
+                    int32_t d1 = y - band1;
+                    if (d1 < 0) d1 = -d1;
+                    uint32_t col = base;
+                    int32_t span1 = imax(1, h / 3);
+                    if (d1 < span1) {
+                        uint32_t a = (uint32_t)(((span1 - d1) * 140) / span1);
+                        col = mix_rgb(col, glow1, (a * a) / 255u);
+                    }
+                    int32_t band2 = (h * 64) / 100 - ((x * 28) / imax(1, w));
+                    int32_t d2 = y - band2;
+                    if (d2 < 0) d2 = -d2;
+                    int32_t span2 = imax(1, h / 3);
+                    if (d2 < span2) {
+                        uint32_t a = (uint32_t)(((span2 - d2) * 125) / span2);
+                        col = mix_rgb(col, glow2, (a * a) / 255u);
+                    }
+                    row[x] = col;
+                }
+            }
+            return;
+        }
+
+        // Preset: Midnight Accent (clean diagonal slate harmonized with active accent)
+        if (wall_id && cpos::gui::str_eq(wall_id, "preset:midnight")) {
+            uint32_t c0 = light ? mix_rgb(0xE8F1FAu, pal.accent_primary, 55u)
+                                : mix_rgb(0x0B1420u, pal.accent_primary, 75u);
+            uint32_t c1 = light ? mix_rgb(0xB8D0E8u, pal.accent_primary, 95u)
+                                : mix_rgb(0x060A10u, pal.accent_primary, 30u);
+            uint32_t hi = mix_rgb(pal.accent_primary, 0xFFFFFFu, 110u);
+            int32_t diag_max = imax(1, w + h);
+            for (int32_t y = 0; y < h; y++) {
+                uint32_t* row = wall_buf + (uint64_t)y * stride;
+                for (int32_t x = 0; x < w; x++) {
+                    uint32_t t = (uint32_t)(((x + y) * 255) / diag_max);
+                    uint32_t col = mix_rgb(c0, c1, t);
+                    int32_t sheen = (x * 2 + y) - (w * 7 / 10);
+                    if (sheen < 0) sheen = -sheen;
+                    int32_t sspan = imax(1, w / 2);
+                    if (sheen < sspan) {
+                        uint32_t a = (uint32_t)(((sspan - sheen) * (light ? 75 : 55)) / sspan);
+                        col = mix_rgb(col, hi, a);
+                    }
+                    row[x] = col;
+                }
+            }
+            return;
+        }
+
+        // Preset: Dusk Horizon (warm amber/violet sunset gradient)
+        if (wall_id && cpos::gui::str_eq(wall_id, "preset:sunset")) {
+            uint32_t c_top = light ? 0x4A6FA5u : 0x1C1838u;
+            uint32_t c_mid = light ? 0xD47A7Au : 0x7A3252u;
+            uint32_t c_hor = light ? 0xFFD498u : 0xE68A4Au;
+            uint32_t c_bot = light ? 0x3A3852u : 0x100E1Au;
+            int32_t hy = (h * 62) / 100;
+            for (int32_t y = 0; y < h; y++) {
+                uint32_t* row = wall_buf + (uint64_t)y * stride;
+                uint32_t col;
+                if (y < hy) {
+                    int32_t t = (y * 255) / imax(1, hy);
+                    col = (t < 140) ? mix_rgb(c_top, c_mid, (uint32_t)((t * 255) / 140))
+                                    : mix_rgb(c_mid, c_hor, (uint32_t)(((t - 140) * 255) / 115));
+                } else {
+                    int32_t t = ((y - hy) * 255) / imax(1, h - hy);
+                    col = mix_rgb(mix_rgb(c_hor, c_bot, 110u), c_bot, (uint32_t)t);
+                }
+                for (int32_t x = 0; x < w; x++) row[x] = col;
+            }
+            return;
+        }
+
+        // Default procedural Twilight Lake scene (preset:twilight or BMP fallback)
         int32_t horizon_y = (h * 52) / 100;
         int32_t sun_x = (w * 49) / 100;
         int32_t sun_y = horizon_y - (h * 3) / 100;
@@ -513,8 +657,6 @@ namespace {
 
             for (int32_t x = 0; x < w; x++) {
                 uint32_t col = base_col;
-
-                // Soft atmospheric sunset glow above & reflected on the water
                 int32_t dx = (x - sun_x);
                 if (y < horizon_y) {
                     int32_t dy = (y - sun_y) * 2;
@@ -537,7 +679,6 @@ namespace {
                     }
                 }
 
-                // Distant pine treeline silhouette right along the lake horizon
                 int32_t hash = ((x * 37) ^ (x >> 2) * 17) & 7;
                 int32_t island_boost = (x > (w * 58) / 100) ? (12 + ((x * 13) & 11)) :
                                        (x < (w * 26) / 100) ? (6 + ((x * 7) & 5)) : 4;
@@ -545,11 +686,9 @@ namespace {
                 if (y >= horizon_y - tree_h && y <= horizon_y + 2) {
                     col = tree_col;
                 } else if (y > horizon_y + 2 && y < horizon_y + tree_h + 10) {
-                    // Subtle dark treeline reflection in the water
                     uint32_t ref_a = (uint32_t)(((horizon_y + tree_h + 10 - y) * 120) / imax(1, tree_h + 8));
                     col = mix_rgb(col, tree_col, ref_a);
                 }
-
                 row[x] = col;
             }
         }
@@ -1019,8 +1158,17 @@ int main() {
     }
 
     cpos::ui::Bitmap wall_bmp{};
-    cpos::ui::load_bmp("1:/cpos/wallpapers/lake.bmp", &wall_bmp);
-    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, wall_bmp);
+    char wall_path[128] = {};
+    cpos::ui::load_wallpaper_config(wall_path, sizeof(wall_path));
+
+    auto load_current_wallpaper = [&]() {
+        cpos::ui::free_bmp(&wall_bmp);
+        if (wall_path[0] && wall_path[1] == ':' && wall_path[2] == '/') {
+            cpos::ui::load_bmp(wall_path, &wall_bmp);
+        }
+        build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
+    };
+    load_current_wallpaper();
 
     int32_t tz_minutes = -300;
     bool use_24h = false;
@@ -1330,29 +1478,24 @@ int main() {
                     }
                 }
             } else if (msg.type == cpos::sys::MSG_THEME_CHANGED) {
-                cpos::ui::load_appearance(&mode, &accent);
-                pal = cpos::ui::make_palette(mode, accent);
-                build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, wall_bmp);
-                mark_all();
-
-                cpos::sys::IpcMessage bcast{};
-                bcast.type = cpos::sys::MSG_THEME_CHANGED;
-                bcast.a0 = static_cast<uint64_t>(mode);
-                bcast.a1 = static_cast<uint64_t>(accent);
-
-                uint32_t notified[MAX_WINDOWS] = {};
-                int notified_cnt = 0;
-                for (int i = 0; i < MAX_WINDOWS; i++) {
-                    if (!wins[i].used || wins[i].owner_pid == msg.sender_pid) continue;
-                    bool dup = false;
-                    for (int k = 0; k < notified_cnt; k++) {
-                        if (notified[k] == wins[i].owner_pid) { dup = true; break; }
-                    }
-                    if (!dup) {
-                        notified[notified_cnt++] = wins[i].owner_pid;
-                        cpos::sys::ipc_send(wins[i].owner_pid, &bcast);
-                    }
+                mode = (msg.a0 == static_cast<uint64_t>(cpos::ui::ThemeMode::Light))
+                       ? cpos::ui::ThemeMode::Light : cpos::ui::ThemeMode::Dark;
+                if (msg.a1 <= static_cast<uint64_t>(cpos::ui::AccentColor::Gold)) {
+                    accent = static_cast<cpos::ui::AccentColor>(msg.a1);
+                } else {
+                    cpos::ui::load_appearance(&mode, &accent);
                 }
+                pal = cpos::ui::make_palette(mode, accent);
+
+                char new_wall[128] = {};
+                cpos::ui::load_wallpaper_config(new_wall, sizeof(new_wall));
+                if (!cpos::gui::str_eq(new_wall, wall_path)) {
+                    cpos::gui::str_copy(wall_path, new_wall, sizeof(wall_path));
+                    load_current_wallpaper();
+                } else if (!wall_bmp.valid()) {
+                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
+                }
+                mark_all();
             }
         }
 
@@ -1859,7 +2002,7 @@ int main() {
                     back_bytes = new_bytes;
                     cv = { back, (int32_t)cur_fb.width, (int32_t)cur_fb.height, new_stride };
                     alloc_blur_buffers(blur, cv.w, cv.h);
-                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, wall_bmp);
+                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
                     if (mx >= cv.w) mx = cv.w - 1;
                     if (my >= cv.h) my = cv.h - 1;
                     mark_all();
@@ -1935,7 +2078,7 @@ int main() {
                 mode = new_mode;
                 accent = new_accent;
                 pal = cpos::ui::make_palette(mode, accent);
-                build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, wall_bmp);
+                build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
                 mark_all();
             }
 
@@ -1971,7 +2114,7 @@ int main() {
                     back_bytes = new_bytes;
                     cv = { back, (int32_t)cur_fb.width, (int32_t)cur_fb.height, new_stride };
                     alloc_blur_buffers(blur, cv.w, cv.h);
-                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, wall_bmp);
+                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
                     if (mx >= cv.w) mx = cv.w - 1;
                     if (my >= cv.h) my = cv.h - 1;
                     mark_all();

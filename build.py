@@ -657,6 +657,11 @@ def build_all() -> Path:
         "cpos/icons/vol-none.bmp": ASSETS_DIR / "icons/vol-none.bmp",
     }
 
+    wall_dir = ASSETS_DIR / "wallpapers"
+    if wall_dir.exists():
+        for bmp in sorted(wall_dir.glob("*.bmp")):
+            cpfs_files[f"cpos/wallpapers/{bmp.name}"] = bmp
+
     core_app_paths = {
         "login": "cpos/system/login.elf",
         "desktop": "cpos/system/desktop.elf",
@@ -666,14 +671,38 @@ def build_all() -> Path:
         "about": "cpos/system/about.elf",
         "settings": "cpos/system/settings.elf",
         "text_editor": "cpos/system/editor.elf",
-        "calculator": "cpos/system/calc.elf",
+        "calc": "cpos/system/calc.elf",
     }
+    core_app_paths = {
+        "login": "cpos/system/login.elf",
+        "desktop": "cpos/system/desktop.elf",
+        "file_manager": "cpos/fm.elf",
+        "terminal": "cpos/system/terminal.elf",
+        "system_monitor": "cpos/system/sysmon.elf",
+        "about": "cpos/system/about.elf",
+        "settings": "cpos/system/settings.elf",
+        "text_editor": "cpos/system/editor.elf",
+        "calc": "cpos/system/calc.elf",
+    }
+
+    found_core = set()
     for name, elf_path in app_elfs.items():
-        if name in core_app_paths:
-            cpfs_files[core_app_paths[name]] = elf_path
+        key = name.lower()
+        if key in core_app_paths:
+            dest = core_app_paths[key]
+            found_core.add(key)
         else:
             pretty_dir = "".join(part.capitalize() for part in name.split("_"))
-            cpfs_files[f"apps/ComputiOS/{pretty_dir}/{name}.elf"] = elf_path
+            dest = f"apps/ComputiOS/{pretty_dir}/{name}.elf"
+        cpfs_files[dest] = elf_path
+        print(f"[CPFS] {name} -> 1:/{dest}")
+
+    missing_core = [k for k in core_app_paths if k not in found_core]
+    if missing_core:
+        raise RuntimeError(
+            f"Core apps missing from base/apps/*/main.cpp: {missing_core} "
+            f"(discovered: {sorted(app_elfs.keys())})"
+        )
 
     for name, elf_path in drv_elfs.items():
         cpfs_files[f"cpos/system/drivers/{name}.elf"] = elf_path

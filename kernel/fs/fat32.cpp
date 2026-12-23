@@ -1,7 +1,7 @@
 #include "fat32.hpp"
 #include "vfs.hpp"
 
-#include <drivers/storage/ahci/ahci.hpp>
+#include <drivers/storage/block.hpp>
 #include <libk/kprint.hpp>
 #include <libk/memory.hpp>
 #include <mm/heap.hpp>
@@ -203,11 +203,11 @@ namespace fat32 {
     }
 
     static bool read_sector(const Volume* vol, uint64_t lba, void* buf) {
-        return ahci::read_sectors(vol->disk_idx, lba, 1, buf);
+        return blk::read_sectors(vol->disk_idx, lba, 1, buf);
     }
 
     static bool write_sector(const Volume* vol, uint64_t lba, const void* buf) {
-        return ahci::write_sectors(vol->disk_idx, lba, 1, buf);
+        return blk::write_sectors(vol->disk_idx, lba, 1, buf);
     }
 
     static bool zero_cluster(const Volume* vol, uint32_t clus) {
@@ -1158,7 +1158,7 @@ namespace fat32 {
 
     bool mount(uint32_t disk_idx, uint64_t start_lba, const char* mount_prefix) {
         uint8_t sec[SECTOR_SIZE];
-        if (!ahci::read_sectors(disk_idx, start_lba, 1, sec)) {
+        if (!blk::read_sectors(disk_idx, start_lba, 1, sec)) {
             kprintf("FAT32: failed to read sector %u on disk %u\n", (uint32_t)start_lba, disk_idx);
             return false;
         }
@@ -1174,7 +1174,7 @@ namespace fat32 {
                     memcpy(&p, sec + 446 + i * 16, sizeof(p));
                     if ((p.type == 0x0B || p.type == 0x0C) && p.lba_start > 0) {
                         uint8_t psec[SECTOR_SIZE];
-                        if (ahci::read_sectors(disk_idx, p.lba_start, 1, psec) && parse_bpb(psec, &bpb)) {
+                        if (blk::read_sectors(disk_idx, p.lba_start, 1, psec) && parse_bpb(psec, &bpb)) {
                             part_lba = p.lba_start;
                             found_part = true;
                             break;

@@ -7,6 +7,7 @@
 #include <kernel/libk/spinlock.hpp>
 
 static const uint64_t PAGE_SIZE = 4096;
+static const uint64_t PHYS_ADDR_MASK = 0x000FFFFFFFFFF000ULL;
 
 static inline uint64_t pml4_index(uint64_t addr) { return (addr >> 39) & 0x1FF; }
 static inline uint64_t pdpt_index(uint64_t addr) { return (addr >> 30) & 0x1FF; }
@@ -15,8 +16,8 @@ static inline uint64_t pt_index(uint64_t addr) { return (addr >> 12) & 0x1FF; }
 
 static inline uint64_t* phys_to_virt(uint64_t phys) { return (uint64_t*)phys; }
 
-constexpr uint64_t MMIO_BASE = 0xFFFF'8000'0000'0000;
-constexpr uint64_t MMIO_SIZE = 0x0000'1000'0000'0000;
+constexpr uint64_t MMIO_BASE = 0xFFFF'8001'0000'0000ULL;
+constexpr uint64_t MMIO_SIZE = 0x0000'0030'0000'0000ULL;
 constexpr uint64_t TLB_RING_SIZE = 16;
 
 static Spinlock g_vmm_lock;
@@ -42,10 +43,25 @@ static inline void invlpg(uint64_t addr) {
     __asm__ __volatile__("invlpg (%0)" :: "r"(addr) : "memory");
 }
 
+static bool cpu_supports_1gb_pages() {
+    uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+    asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u));
+    if (eax < 0x80000001u) return false;
+    asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000001u));
+    return (edx & (1u << 26)) != 0;
+}
+
 static uint64_t* get_pml4() {
     uint64_t cr3 = get_cr3();
-    uint64_t phys = cr3 & ~0xFFFULL;
+    uint64_t phys = cr3 & PHYS_ADDR_MASK;
     return phys_to_virt(phys);
+}
+
+static uint64_t* get_pml4_for_virt(uint64_t virt) {
+    if (virt >= 0xFFFF800000000000ULL && g_kernel_cr3 != 0) {
+        return phys_to_virt(g_kernel_cr3);
+    }
+    return get_pml4();
 }
 
 static inline uint64_t align_up(uint64_t addr, uint64_t align) {
@@ -87,7 +103,6 @@ static void service_tlb_shootdown_local() {
 static void broadcast_tlb_shootdown(uint64_t virt) {
     if (!apic::enabled() || cpu_count() <= 1) return;
 
-    // Acquire g_tlb_lock while servicing any pending shootdowns so IF=0 callers never deadlock
     while (!g_tlb_lock.try_lock()) {
         service_tlb_shootdown_local();
         asm volatile("pause");
@@ -127,14 +142,39 @@ extern "C" uint64_t vmm_reserve_mmio_virtual_range(uint64_t size) {
 }
 
 namespace vmm {
+    static uint64_t* ensure_table(uint64_t* parent, uint64_t index, bool user, bool& created) {
+        uint64_t entry = parent[index];
+        created = false;
+
+        if (entry & PAGE_PRESENT) {
+            if (user && !(entry & PAGE_USER)) {
+                parent[index] = entry | PAGE_USER;
+            }
+            uint64_t phys = entry & PHYS_ADDR_MASK;
+            return phys_to_virt(phys);
+        }
+
+        uint64_t frame = pmm::alloc_frame();
+        if (frame == 0) return nullptr;
+
+        memset(phys_to_virt(frame), 0, PAGE_SIZE);
+
+        uint64_t pflags = PAGE_PRESENT | PAGE_RW | (user ? PAGE_USER : 0);
+        parent[index] = (frame & PHYS_ADDR_MASK) | pflags;
+        created = true;
+
+        return phys_to_virt(frame);
+    }
+
     void init() {
         uint64_t cr3 = get_cr3();
-        g_kernel_cr3 = cr3 & ~0xFFFULL;
+        g_kernel_cr3 = cr3 & PHYS_ADDR_MASK;
         kprintf("CPOS_VMM: CR3=%x\n", cr3);
 
-        uint64_t* pml4 = get_pml4();
-        uint64_t* pdpt = phys_to_virt(pml4[0] & ~0xFFFULL);
+        uint64_t* pml4 = phys_to_virt(g_kernel_cr3);
+        uint64_t* pdpt = phys_to_virt(pml4[0] & PHYS_ADDR_MASK);
 
+        // 0..4 GiB with 2 MiB huge pages
         for (uint64_t gib = 0; gib < 4; gib++) {
             uint64_t pd_phys = pmm::alloc_frame();
             if (!pd_phys) {
@@ -146,8 +186,31 @@ namespace vmm {
                 uint64_t phys = (gib << 30) | (i << 21);
                 pd[i] = phys | PAGE_PRESENT | PAGE_RW | PAGE_HUGE;
             }
-            pdpt[gib] = pd_phys | PAGE_PRESENT | PAGE_RW;
+            pdpt[gib] = (pd_phys & PHYS_ADDR_MASK) | PAGE_PRESENT | PAGE_RW;
         }
+
+        // Extend identity map above 4 GiB for bare-metal PCs with >4 GiB RAM / high ACPI tables
+        if (cpu_supports_1gb_pages()) {
+            for (uint64_t gib = 4; gib < 64; gib++) {
+                pdpt[gib] = (gib << 30) | PAGE_PRESENT | PAGE_RW | PAGE_HUGE;
+            }
+            kputs("CPOS_VMM: Identity map extended to 64 GiB (1 GiB pages).");
+        } else {
+            for (uint64_t gib = 4; gib < 16; gib++) {
+                uint64_t pd_phys = pmm::alloc_frame();
+                if (!pd_phys) break;
+                uint64_t* pd = phys_to_virt(pd_phys);
+                for (uint64_t i = 0; i < 512; i++) {
+                    uint64_t phys = (gib << 30) | (i << 21);
+                    pd[i] = phys | PAGE_PRESENT | PAGE_RW | PAGE_HUGE;
+                }
+                pdpt[gib] = (pd_phys & PHYS_ADDR_MASK) | PAGE_PRESENT | PAGE_RW;
+            }
+        }
+
+        // Pre-allocate PML4[256] so MMIO and framebuffer tables are shared by all address spaces
+        bool created = false;
+        ensure_table(pml4, 256, false, created);
 
         asm volatile("mov %0, %%cr3" :: "r"(cr3) : "memory");
     }
@@ -165,37 +228,13 @@ namespace vmm {
         service_tlb_shootdown_local();
     }
 
-    static uint64_t* ensure_table(uint64_t* parent, uint64_t index, bool user, bool& created) {
-        uint64_t entry = parent[index];
-        created = false;
-
-        if (entry & PAGE_PRESENT) {
-            if (user && !(entry & PAGE_USER)) {
-                parent[index] = entry | PAGE_USER;
-            }
-            uint64_t phys = entry & ~0xFFFULL;
-            return phys_to_virt(phys);
-        }
-
-        uint64_t frame = pmm::alloc_frame();
-        if (frame == 0) return nullptr;
-
-        memset(phys_to_virt(frame), 0, PAGE_SIZE);
-
-        uint64_t pflags = PAGE_PRESENT | PAGE_RW | (user ? PAGE_USER : 0);
-        parent[index] = frame | pflags;
-        created = true;
-
-        return phys_to_virt(frame);
-    }
-
     static bool map_page_locked(uint64_t virt, uint64_t phys, uint64_t flags) {
         if ((virt & 0xFFF) != 0 || (phys & 0xFFF) != 0) {
             kprintf("CPOS_VMM: map_page requires page-aligned addresses!\n");
             return false;
         }
 
-        uint64_t* pml4 = get_pml4();
+        uint64_t* pml4 = get_pml4_for_virt(virt);
         bool user = (flags & PAGE_USER) != 0;
 
         bool created = false;
@@ -215,14 +254,14 @@ namespace vmm {
         }
 
         uint64_t entry_flags = flags | PAGE_PRESENT;
-        pt[idx] = (phys & ~0xFFFULL) | (entry_flags & 0xFFFULL);
+        pt[idx] = (phys & PHYS_ADDR_MASK) | (entry_flags & 0xFFFULL);
 
         invlpg(virt);
         return true;
     }
 
     static bool unmap_page_locked(uint64_t virt) {
-        uint64_t* pml4 = get_pml4();
+        uint64_t* pml4 = get_pml4_for_virt(virt);
 
         uint64_t l4 = pml4_index(virt);
         uint64_t l3 = pdpt_index(virt);
@@ -230,13 +269,13 @@ namespace vmm {
         uint64_t l1 = pt_index(virt);
 
         if (!(pml4[l4] & PAGE_PRESENT)) return false;
-        uint64_t* pdpt = phys_to_virt(pml4[l4] & ~0xFFFULL);
+        uint64_t* pdpt = phys_to_virt(pml4[l4] & PHYS_ADDR_MASK);
 
-        if (!(pdpt[l3] & PAGE_PRESENT)) return false;
-        uint64_t* pd = phys_to_virt(pdpt[l3] & ~0xFFFULL);
+        if (!(pdpt[l3] & PAGE_PRESENT) || (pdpt[l3] & PAGE_HUGE)) return false;
+        uint64_t* pd = phys_to_virt(pdpt[l3] & PHYS_ADDR_MASK);
 
-        if (!(pd[l2] & PAGE_PRESENT)) return false;
-        uint64_t* pt = phys_to_virt(pd[l2] & ~0xFFFULL);
+        if (!(pd[l2] & PAGE_PRESENT) || (pd[l2] & PAGE_HUGE)) return false;
+        uint64_t* pt = phys_to_virt(pd[l2] & PHYS_ADDR_MASK);
 
         if (!(pt[l1] & PAGE_PRESENT)) return false;
 
@@ -263,7 +302,7 @@ namespace vmm {
 
     uint64_t translate(uint64_t virt) {
         ScopedIrqLock guard(g_vmm_lock);
-        uint64_t* pml4 = get_pml4();
+        uint64_t* pml4 = get_pml4_for_virt(virt);
 
         uint64_t l4 = pml4_index(virt);
         uint64_t l3 = pdpt_index(virt);
@@ -271,11 +310,16 @@ namespace vmm {
         uint64_t l1 = pt_index(virt);
 
         if (!(pml4[l4] & PAGE_PRESENT)) return 0;
-        uint64_t* pdpt = phys_to_virt(pml4[l4] & ~0xFFFULL);
+        uint64_t* pdpt = phys_to_virt(pml4[l4] & PHYS_ADDR_MASK);
 
         if (!(pdpt[l3] & PAGE_PRESENT)) return 0;
-        uint64_t* pd = phys_to_virt(pdpt[l3] & ~0xFFFULL);
+        if (pdpt[l3] & PAGE_HUGE) {
+            uint64_t base = pdpt[l3] & ~((1ull << 30) - 1);
+            uint64_t offset = virt & ((1ull << 30) - 1);
+            return base + offset;
+        }
 
+        uint64_t* pd = phys_to_virt(pdpt[l3] & PHYS_ADDR_MASK);
         if (!(pd[l2] & PAGE_PRESENT)) return 0;
 
         if (pd[l2] & PAGE_HUGE) {
@@ -284,30 +328,31 @@ namespace vmm {
             return base + offset;
         }
 
-        uint64_t* pt = phys_to_virt(pd[l2] & ~0xFFFULL);
+        uint64_t* pt = phys_to_virt(pd[l2] & PHYS_ADDR_MASK);
         if (!(pt[l1] & PAGE_PRESENT)) return 0;
 
-        uint64_t base = pt[l1] & ~0xFFFULL;
+        uint64_t base = pt[l1] & PHYS_ADDR_MASK;
         uint64_t offset = virt & 0xFFF;
         return base + offset;
     }
 
     uint64_t map_mmio(uint64_t phys, size_t size) {
-        if ((phys & 0xFFF) != 0 || (size % PAGE_SIZE) != 0 || size == 0) {
-            kprintf("CPOS_VMM: map_mmio requires page-aligned phys and page-multiple size!\n");
-            return 0;
-        }
+        if (size == 0) return 0;
+
+        uint64_t phys_aligned = phys & ~0xFFFULL;
+        uint64_t offset = phys - phys_aligned;
+        uint64_t map_size = align_up(offset + size, PAGE_SIZE);
 
         ScopedIrqLock guard(g_vmm_lock);
-        uint64_t virt_start = reserve_mmio_range_locked(size);
+        uint64_t virt_start = reserve_mmio_range_locked(map_size);
         if (virt_start == 0) {
             kprintf("CPOS_VMM: map_mmio failed to reserve virtual address space.\n");
             return 0;
         }
 
         uint64_t virt_current = virt_start;
-        uint64_t phys_current = phys;
-        for (size_t i = 0; i < size / PAGE_SIZE; ++i) {
+        uint64_t phys_current = phys_aligned;
+        for (size_t i = 0; i < map_size / PAGE_SIZE; ++i) {
             if (!map_page_locked(virt_current, phys_current, MMIO_PAGE_FLAGS)) {
                 kprintf("CPOS_VMM: map_mmio failed to map page at virt=%x, phys=%x\n",
                         virt_current, phys_current);
@@ -317,20 +362,21 @@ namespace vmm {
             phys_current += PAGE_SIZE;
         }
 
-        return virt_start;
+        return virt_start + offset;
     }
 
     void unmap_mmio(uint64_t virt, size_t size) {
-        if ((virt & 0xFFF) != 0 || (size % PAGE_SIZE) != 0 || size == 0) {
-            kprintf("CPOS_VMM: unmap_mmio requires page-aligned virt and page-multiple size!\n");
-            return;
-        }
+        if (virt == 0 || size == 0) return;
+
+        uint64_t virt_aligned = virt & ~0xFFFULL;
+        uint64_t offset = virt - virt_aligned;
+        uint64_t map_size = align_up(offset + size, PAGE_SIZE);
 
         bool any = false;
         {
             ScopedIrqLock guard(g_vmm_lock);
-            for (size_t i = 0; i < size / PAGE_SIZE; ++i) {
-                if (unmap_page_locked(virt + i * PAGE_SIZE)) any = true;
+            for (size_t i = 0; i < map_size / PAGE_SIZE; ++i) {
+                if (unmap_page_locked(virt_aligned + i * PAGE_SIZE)) any = true;
             }
         }
         if (any) {
@@ -344,7 +390,7 @@ namespace vmm {
         if (!new_pml4_phys) return 0;
 
         uint64_t* new_pml4 = phys_to_virt(new_pml4_phys);
-        uint64_t* cur_pml4 = get_pml4();
+        uint64_t* cur_pml4 = phys_to_virt(g_kernel_cr3);
 
         bool created = false;
         if (!ensure_table(cur_pml4, 256, false, created)) {
@@ -363,11 +409,11 @@ namespace vmm {
     }
 
     void destroy_address_space(uint64_t pml4_phys) {
-        pml4_phys &= ~0xFFFULL;
+        pml4_phys &= PHYS_ADDR_MASK;
         if (!pml4_phys) return;
 
         ScopedIrqLock guard(g_vmm_lock);
-        if ((get_cr3() & ~0xFFFULL) == pml4_phys) {
+        if ((get_cr3() & PHYS_ADDR_MASK) == pml4_phys) {
             kputs("CPOS_VMM: refused to destroy active CR3!");
             return;
         }
@@ -377,23 +423,23 @@ namespace vmm {
         for (int l4 = 1; l4 < 256; l4++) {
             if (!(pml4[l4] & PAGE_PRESENT)) continue;
             bool free_leaf_frames = (l4 != 3 && l4 != 4);
-            uint64_t pdpt_phys = pml4[l4] & ~0xFFFULL;
+            uint64_t pdpt_phys = pml4[l4] & PHYS_ADDR_MASK;
             uint64_t* pdpt = phys_to_virt(pdpt_phys);
 
             for (int l3 = 0; l3 < 512; l3++) {
                 if (!(pdpt[l3] & PAGE_PRESENT) || (pdpt[l3] & PAGE_HUGE)) continue;
-                uint64_t pd_phys = pdpt[l3] & ~0xFFFULL;
+                uint64_t pd_phys = pdpt[l3] & PHYS_ADDR_MASK;
                 uint64_t* pd = phys_to_virt(pd_phys);
 
                 for (int l2 = 0; l2 < 512; l2++) {
                     if (!(pd[l2] & PAGE_PRESENT) || (pd[l2] & PAGE_HUGE)) continue;
-                    uint64_t pt_phys = pd[l2] & ~0xFFFULL;
+                    uint64_t pt_phys = pd[l2] & PHYS_ADDR_MASK;
                     uint64_t* pt = phys_to_virt(pt_phys);
 
                     if (free_leaf_frames) {
                         for (int l1 = 0; l1 < 512; l1++) {
                             if (!(pt[l1] & PAGE_PRESENT)) continue;
-                            pmm::free_frame(pt[l1] & ~0xFFFULL);
+                            pmm::free_frame(pt[l1] & PHYS_ADDR_MASK);
                         }
                     }
                     pmm::free_frame(pt_phys);
@@ -408,7 +454,7 @@ namespace vmm {
     }
 
     uint64_t count_process_ram(uint64_t pml4_phys, uint64_t* out_private_bytes) {
-        pml4_phys &= ~0xFFFULL;
+        pml4_phys &= PHYS_ADDR_MASK;
         if (!pml4_phys) {
             if (out_private_bytes) *out_private_bytes = 0;
             return 0;
@@ -420,11 +466,11 @@ namespace vmm {
         uint64_t private_bytes = 0;
 
         for (int l4 = 1; l4 < 256; l4++) {
-            if (l4 == 3) continue; // Skip framebuffer / device MMIO mappings
+            if (l4 == 3) continue;
             if (!(pml4[l4] & PAGE_PRESENT)) continue;
-            bool is_private = (l4 != 4); // l4 == 4 is SHM_BASE (shared surfaces)
+            bool is_private = (l4 != 4);
 
-            uint64_t* pdpt = phys_to_virt(pml4[l4] & ~0xFFFULL);
+            uint64_t* pdpt = phys_to_virt(pml4[l4] & PHYS_ADDR_MASK);
             for (int l3 = 0; l3 < 512; l3++) {
                 if (!(pdpt[l3] & PAGE_PRESENT)) continue;
                 if (pdpt[l3] & PAGE_HUGE) {
@@ -433,7 +479,7 @@ namespace vmm {
                     continue;
                 }
 
-                uint64_t* pd = phys_to_virt(pdpt[l3] & ~0xFFFULL);
+                uint64_t* pd = phys_to_virt(pdpt[l3] & PHYS_ADDR_MASK);
                 for (int l2 = 0; l2 < 512; l2++) {
                     if (!(pd[l2] & PAGE_PRESENT)) continue;
                     if (pd[l2] & PAGE_HUGE) {
@@ -442,7 +488,7 @@ namespace vmm {
                         continue;
                     }
 
-                    uint64_t* pt = phys_to_virt(pd[l2] & ~0xFFFULL);
+                    uint64_t* pt = phys_to_virt(pd[l2] & PHYS_ADDR_MASK);
                     uint64_t pt_pages = 0;
                     for (int l1 = 0; l1 < 512; l1++) {
                         if (pt[l1] & PAGE_PRESENT) pt_pages++;
@@ -462,7 +508,7 @@ namespace vmm {
         if ((virt & 0xFFF) != 0 || (phys & 0xFFF) != 0) return false;
 
         ScopedIrqLock guard(g_vmm_lock);
-        uint64_t* pml4 = phys_to_virt(pml4_phys & ~0xFFFULL);
+        uint64_t* pml4 = phys_to_virt(pml4_phys & PHYS_ADDR_MASK);
         bool user = (flags & PAGE_USER) != 0;
         bool created = false;
 
@@ -476,9 +522,9 @@ namespace vmm {
         if (!pt) return false;
 
         uint64_t idx = pt_index(virt);
-        pt[idx] = (phys & ~0xFFFULL) | ((flags | PAGE_PRESENT) & 0xFFFULL);
+        pt[idx] = (phys & PHYS_ADDR_MASK) | ((flags | PAGE_PRESENT) & 0xFFFULL);
 
-        if ((get_cr3() & ~0xFFFULL) == (pml4_phys & ~0xFFFULL)) {
+        if ((get_cr3() & PHYS_ADDR_MASK) == (pml4_phys & PHYS_ADDR_MASK)) {
             invlpg(virt);
         }
         return true;

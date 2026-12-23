@@ -1,7 +1,7 @@
 #include "cpfs.hpp"
 #include "vfs.hpp"
 
-#include <drivers/storage/ahci/ahci.hpp>
+#include <drivers/storage/block.hpp>
 #include <libk/kprint.hpp>
 #include <libk/memory.hpp>
 #include <mm/heap.hpp>
@@ -44,12 +44,12 @@ namespace cpfs {
 
     static bool read_block(const Volume* vol, uint64_t block_idx, void* buf) {
         uint64_t lba = vol->start_lba + (block_idx * SECTORS_PER_BLK);
-        return ahci::read_sectors(vol->disk_idx, lba, SECTORS_PER_BLK, buf);
+        return blk::read_sectors(vol->disk_idx, lba, SECTORS_PER_BLK, buf);
     }
 
     static bool write_block(const Volume* vol, uint64_t block_idx, const void* buf) {
         uint64_t lba = vol->start_lba + (block_idx * SECTORS_PER_BLK);
-        return ahci::write_sectors(vol->disk_idx, lba, SECTORS_PER_BLK, buf);
+        return blk::write_sectors(vol->disk_idx, lba, SECTORS_PER_BLK, buf);
     }
 
     // Ordered Metadata WAL
@@ -1031,7 +1031,7 @@ namespace cpfs {
         uint8_t* blk = (uint8_t*)kmalloc(BLOCK_SIZE);
         if (!blk) return false;
 
-        if (!ahci::read_sectors(disk_idx, start_lba, SECTORS_PER_BLK, blk)) {
+        if (!blk::read_sectors(disk_idx, start_lba, SECTORS_PER_BLK, blk)) {
             kfree(blk);
             return false;
         }

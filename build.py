@@ -28,10 +28,10 @@ DISK_SIZE_BYTES = 32 * 1024 * 1024
 START_LBA = 2048
 
 UEFI_ESP_START_LBA = 2048
-UEFI_ESP_SECTORS = 36 * 1024 * 1024 // 512       # 36 MiB FAT32 EFI System Partition
-UEFI_CPFS_START_LBA = UEFI_ESP_START_LBA + UEFI_ESP_SECTORS  # 75776
-UEFI_CPFS_SECTORS = 32 * 1024 * 1024 // 512      # 32 MiB CPFS v2 volume
-UEFI_DISK_SECTORS = UEFI_CPFS_START_LBA + UEFI_CPFS_SECTORS + 64  # + backup GPT room
+UEFI_ESP_SECTORS = 36 * 1024 * 1024 // 512 # 36 MiB FAT32 EFI System Partition
+UEFI_CPFS_START_LBA = UEFI_ESP_START_LBA + UEFI_ESP_SECTORS # 75776
+UEFI_CPFS_SECTORS = 32 * 1024 * 1024 // 512 # 32 MiB CPFS v2 volume
+UEFI_DISK_SECTORS = UEFI_CPFS_START_LBA + UEFI_CPFS_SECTORS + 64 # + backup GPT room
 
 
 def detect_llvm_bin() -> str:
@@ -1013,7 +1013,7 @@ def build_all(boot_mode: str = "bios") -> Path:
     return img_path
 
 
-def run_qemu(img_path: Path, boot_mode: str = "bios") -> None:
+def run_qemu(img_path: Path, boot_mode: str = "bios", usb: bool = False) -> None:
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
     sys_name = platform.system()
     machine = platform.machine().lower()
@@ -1026,8 +1026,23 @@ def run_qemu(img_path: Path, boot_mode: str = "bios") -> None:
         "-serial", "stdio",
         "-vga", "std",
         "-device", "ich9-ahci,id=ahci",
-        "-drive", f"id=disk,file={img_path},format=raw,if=none",
-        "-device", "ide-hd,drive=disk,bus=ahci.0",
+    ]
+
+    if usb:
+        cmd += [
+            "-device", "qemu-xhci,id=xhci",
+            "-device", "usb-kbd,bus=xhci.0",
+            "-device", "usb-mouse,bus=xhci.0",
+            "-drive", f"id=usbdisk,file={img_path},format=raw,if=none",
+            "-device", "usb-storage,drive=usbdisk,bus=xhci.0,bootindex=1",
+        ]
+    else:
+        cmd += [
+            "-drive", f"id=disk,file={img_path},format=raw,if=none",
+            "-device", "ide-hd,drive=disk,bus=ahci.0",
+        ]
+
+    cmd += [
         "-drive", f"id=fatdisk,file={BUILD_DIR / 'fat32.vhd'},format=raw,if=none",
         "-device", "ide-hd,drive=fatdisk,bus=ahci.1",
         "-rtc", "base=utc",
@@ -1061,6 +1076,11 @@ def main() -> int:
         default="bios",
         help="Boot firmware target (bios or uefi)",
     )
+    parser.add_argument(
+        "--usb",
+        action="store_true",
+        help="Boot from xHCI USB storage with USB keyboard and mouse in QEMU",
+    )
     args = parser.parse_args()
 
     if args.clean:
@@ -1071,7 +1091,7 @@ def main() -> int:
 
     img_path = build_all(args.boot)
     if args.run:
-        run_qemu(img_path, args.boot)
+        run_qemu(img_path, args.boot, args.usb)
     return 0
 
 

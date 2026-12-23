@@ -1,5 +1,5 @@
 #include "panic.hpp"
-#include <kernel/libk/kprint.hpp>
+#include <kernel/arch/x86_64/serial.hpp>
 #include <kernel/gfx/graphics.hpp>
 
 namespace {
@@ -85,11 +85,35 @@ namespace {
 [[noreturn]] void panic_stop(uint32_t code, const char* detail, uint64_t p1, uint64_t p2, uint64_t p3, uint64_t p4) {
     asm volatile("cli");
 
-    kprintf("=== COMPUTIOS STOP: 0x%x (%s) ===\n", code, stop::name(code));
-    if (detail) kprintf("  detail: %s\n", detail);
-    kprintf("  params: %x %x %x %x\n", p1, p2, p3, p4);
-
     draw_rsod(code, detail, p1, p2, p3, p4);
+
+    char code_hex[12];
+    char h1[20], h2[20], h3[20], h4[20];
+    fmt_hex(code_hex, code, 8);
+    fmt_hex(h1, p1, 16);
+    fmt_hex(h2, p2, 16);
+    fmt_hex(h3, p3, 16);
+    fmt_hex(h4, p4, 16);
+
+    serial_panic_write("=== COMPUTIOS STOP: ");
+    serial_panic_write(code_hex);
+    serial_panic_write(" (");
+    serial_panic_write(stop::name(code));
+    serial_panic_write(") ===\n");
+    if (detail && detail[0]) {
+        serial_panic_write("  detail: ");
+        serial_panic_write(detail);
+        serial_panic_write("\n");
+    }
+    serial_panic_write("  params: ");
+    serial_panic_write(h1);
+    serial_panic_write(" ");
+    serial_panic_write(h2);
+    serial_panic_write(" ");
+    serial_panic_write(h3);
+    serial_panic_write(" ");
+    serial_panic_write(h4);
+    serial_panic_write("\n");
 
     for (;;) asm volatile("hlt");
 }

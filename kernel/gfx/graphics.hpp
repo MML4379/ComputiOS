@@ -27,24 +27,23 @@ namespace gfx {
         }
     };
 
-    // Lifecycle & hardware mode control
     bool init(const FramebufferInfo* boot_fb);
     bool set_mode(uint32_t width, uint32_t height);
     void register_device();
 
-    // Hardware queries
     uint32_t* get_lfb();
     uint32_t width();
     uint32_t height();
     uint32_t pitch();
     uint64_t phys_base();
     uint32_t bpp();
+    uint32_t format();
     bool ready();
 
-    // Emergency / early-boot direct LFB output (used only by panic / early kernel)
     void clear(Color c);
     void fill_rect(Rect r, Color c);
     void draw_char(int32_t x, int32_t y, char ch, Color fg, Color bg, bool use_bg = false);
     void draw_text(int32_t x, int32_t y, const char* s, Color fg);
     void draw_text_bg(int32_t x, int32_t y, const char* s, Color fg, Color bg);
+    void boot_status(const char* msg);
 }

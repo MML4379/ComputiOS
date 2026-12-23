@@ -8,6 +8,7 @@ namespace gfx {
     static FramebufferInfo g_fb{};
     static uint8_t* g_lfb = nullptr;
     static bool g_ready = false;
+
     namespace {
         struct FbDevInfo {
             uint32_t width;
@@ -17,12 +18,12 @@ namespace gfx {
         };
 
         constexpr uint64_t FB_DEV_GET_INFO = 0x1001;
-        constexpr uint64_t USER_ADDR_MAX   = 0x0000800000000000ULL;
+        constexpr uint64_t USER_ADDR_MAX = 0x0000800000000000ULL;
 
-        int fb_dev_open(void*)  { return g_ready ? 0 : -1; }
+        int fb_dev_open(void*) { return g_ready ? 0 : -1; }
         int fb_dev_close(void*) { return 0; }
 
-        int64_t fb_dev_read(void*, void*, size_t, uint64_t)       { return -1; }
+        int64_t fb_dev_read(void*, void*, size_t, uint64_t) { return -1; }
         int64_t fb_dev_write(void*, const void*, size_t, uint64_t) { return -1; }
 
         int64_t fb_dev_ioctl(void*, uint64_t req, uint64_t arg) {
@@ -31,27 +32,36 @@ namespace gfx {
             if (sizeof(FbDevInfo) > USER_ADDR_MAX - arg) return -1;
 
             auto* out = reinterpret_cast<FbDevInfo*>(arg);
-            out->width  = g_fb.width;
+            out->width = g_fb.width;
             out->height = g_fb.height;
-            out->pitch  = g_fb.pitch;
-            out->bpp    = g_fb.bpp;
+            out->pitch = g_fb.pitch;
+            out->bpp = g_fb.bpp;
             return 0;
         }
     }
 
-    static constexpr uint64_t FB_VIRT_BASE = 0xFFFF'8000'1000'0000ull;
+    static constexpr uint64_t FB_VIRT_BASE = 0xFFFF'8040'0000'0000ull;
 
-    // Bochs / QEMU BGA VBE Dispi registers
     static constexpr uint16_t VBE_DISPI_IOPORT_INDEX = 0x01CE;
-    static constexpr uint16_t VBE_DISPI_IOPORT_DATA  = 0x01CF;
+    static constexpr uint16_t VBE_DISPI_IOPORT_DATA = 0x01CF;
     static constexpr uint16_t VBE_DISPI_INDEX_ID = 0;
     static constexpr uint16_t VBE_DISPI_INDEX_XRES = 1;
-    static constexpr uint16_t VBE_DISPI_INDEX_YRES  = 2;
+    static constexpr uint16_t VBE_DISPI_INDEX_YRES = 2;
     static constexpr uint16_t VBE_DISPI_INDEX_BPP = 3;
     static constexpr uint16_t VBE_DISPI_INDEX_ENABLE = 4;
 
     static inline uint64_t align_down_4k(uint64_t x) { return x & ~0xFFFull; }
     static inline uint64_t align_up_4k(uint64_t x) { return (x + 0xFFF) & ~0xFFFull; }
+
+    static inline uint32_t encode_pixel(Color c) {
+        if (g_fb.format == 1) {
+            uint32_t r = (c.value >> 16) & 0xFFu;
+            uint32_t g = (c.value >> 8) & 0xFFu;
+            uint32_t b = c.value & 0xFFu;
+            return (b << 16) | (g << 8) | r;
+        }
+        return c.value;
+    }
 
     static inline void port_outw(uint16_t port, uint16_t val) {
         asm volatile("outw %0, %1" :: "a"(val), "Nd"(port));
@@ -74,10 +84,10 @@ namespace gfx {
     }
 
     static uint8_t* map_lfb(const FramebufferInfo& fb) {
-        const uint64_t bytes  = (uint64_t)fb.pitch * (uint64_t)fb.height;
-        const uint64_t phys0  = align_down_4k(fb.phys_base);
-        const uint64_t end    = align_up_4k(fb.phys_base + bytes);
-        const uint64_t pages  = (end - phys0) / 0x1000;
+        const uint64_t bytes = (uint64_t)fb.pitch * (uint64_t)fb.height;
+        const uint64_t phys0 = align_down_4k(fb.phys_base);
+        const uint64_t end = align_up_4k(fb.phys_base + bytes);
+        const uint64_t pages = (end - phys0) / 0x1000;
         const uint64_t offset = fb.phys_base - phys0;
 
         const uint64_t flags = vmm::PAGE_PRESENT | vmm::PAGE_RW | vmm::PAGE_PCD | vmm::PAGE_PWT;
@@ -100,7 +110,7 @@ namespace gfx {
             return false;
         }
 
-        g_fb  = *boot_fb;
+        g_fb = *boot_fb;
         g_lfb = map_lfb(g_fb);
         if (!g_lfb) {
             kputs("FB: failed to map linear framebuffer");
@@ -108,8 +118,8 @@ namespace gfx {
         }
 
         g_ready = true;
-        kprintf("FB: mapped %ux%u@32bpp (pitch=%u, phys=%x)\n",
-                g_fb.width, g_fb.height, g_fb.pitch, g_fb.phys_base);
+        kprintf("FB: mapped %ux%u@32bpp (pitch=%u, fmt=%u, phys=%x)\n",
+                g_fb.width, g_fb.height, g_fb.pitch, g_fb.format, g_fb.phys_base);
         return true;
     }
 
@@ -124,16 +134,16 @@ namespace gfx {
         bga_write(VBE_DISPI_INDEX_ENABLE, 0x00);
         bga_write(VBE_DISPI_INDEX_XRES, (uint16_t)width);
         bga_write(VBE_DISPI_INDEX_YRES, (uint16_t)height);
-        bga_write(VBE_DISPI_INDEX_BPP,  32);
+        bga_write(VBE_DISPI_INDEX_BPP, 32);
         bga_write(VBE_DISPI_INDEX_ENABLE, 0x01 | 0x40);
 
         uint32_t actual_w = bga_read(VBE_DISPI_INDEX_XRES);
         uint32_t actual_h = bga_read(VBE_DISPI_INDEX_YRES);
         if (actual_w == 0 || actual_h == 0) return false;
 
-        g_fb.width  = actual_w;
+        g_fb.width = actual_w;
         g_fb.height = actual_h;
-        g_fb.pitch  = actual_w * 4;
+        g_fb.pitch = actual_w * 4;
 
         uint8_t* mapped = map_lfb(g_fb);
         if (!mapped) return false;
@@ -152,6 +162,7 @@ namespace gfx {
     uint32_t pitch() { return g_fb.pitch; }
     uint64_t phys_base() { return g_fb.phys_base; }
     uint32_t bpp() { return g_fb.bpp; }
+    uint32_t format() { return g_fb.format; }
     bool ready() { return g_ready; }
 
     void fill_rect(Rect r, Color c) {
@@ -159,12 +170,13 @@ namespace gfx {
 
         int32_t x0 = (r.x < 0) ? 0 : r.x;
         int32_t y0 = (r.y < 0) ? 0 : r.y;
-        int32_t x1 = (r.x + r.w > (int32_t)g_fb.width)  ? (int32_t)g_fb.width  : (r.x + r.w);
+        int32_t x1 = (r.x + r.w > (int32_t)g_fb.width) ? (int32_t)g_fb.width : (r.x + r.w);
         int32_t y1 = (r.y + r.h > (int32_t)g_fb.height) ? (int32_t)g_fb.height : (r.y + r.h);
+        uint32_t px = encode_pixel(c);
 
         for (int32_t y = y0; y < y1; y++) {
             uint32_t* row = reinterpret_cast<uint32_t*>(g_lfb + (uint64_t)y * g_fb.pitch);
-            for (int32_t x = x0; x < x1; x++) row[x] = c.value;
+            for (int32_t x = x0; x < x1; x++) row[x] = px;
         }
     }
 
@@ -176,6 +188,8 @@ namespace gfx {
         if (!g_ready) return;
         uint8_t uc = ((uint8_t)ch < 128) ? (uint8_t)ch : (uint8_t)'?';
         const unsigned char* glyph = font8x16[uc];
+        uint32_t fg_px = encode_pixel(fg);
+        uint32_t bg_px = encode_pixel(bg);
 
         for (int row = 0; row < 16; row++) {
             int32_t py = y + row;
@@ -186,8 +200,8 @@ namespace gfx {
             for (int col = 0; col < 8; col++) {
                 int32_t px = x + col;
                 if ((uint32_t)px >= g_fb.width) continue;
-                if ((bits >> (7 - col)) & 1) dst[px] = fg.value;
-                else if (use_bg) dst[px] = bg.value;
+                if ((bits >> (7 - col)) & 1) dst[px] = fg_px;
+                else if (use_bg) dst[px] = bg_px;
             }
         }
     }
@@ -210,6 +224,12 @@ namespace gfx {
             draw_char(cx, y, *s++, fg, bg, true);
             cx += 8;
         }
+    }
+
+    void boot_status(const char* msg) {
+        if (!g_ready || !msg) return;
+        fill_rect({ 12, 12, (int32_t)g_fb.width - 24, 20 }, Color::hex(0x000000));
+        draw_text(16, 14, msg, Color::hex(0x9CB2C9));
     }
 
     void register_device() {

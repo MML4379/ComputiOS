@@ -8,6 +8,8 @@
 #include <mm/vmm.hpp>
 #include <mm/memory_manager.hpp>
 #include <drivers/kdm.hpp>
+#include <drivers/storage/block.hpp>
+#include <drivers/pci.hpp>
 
 namespace ahci {
     static constexpr uint32_t SATA_SIG_ATA = 0x00000101;
@@ -280,6 +282,14 @@ namespace ahci {
         return do_io(g_disks[disk_idx], lba, count, const_cast<void*>(buf), true);
     }
 
+    static bool ahci_blk_read(void* ctx, uint64_t lba, uint32_t count, void* buf) {
+        return do_io(reinterpret_cast<AhciDisk*>(ctx), lba, count, buf, false);
+    }
+
+    static bool ahci_blk_write(void* ctx, uint64_t lba, uint32_t count, const void* buf) {
+        return do_io(reinterpret_cast<AhciDisk*>(ctx), lba, count, const_cast<void*>(buf), true);
+    }
+
     static int64_t ahci_read_devnode(void* ctx, void* buf, size_t bytes, uint64_t offset) {
         auto* disk = reinterpret_cast<AhciDisk*>(ctx);
         if (!disk || !buf || bytes == 0) return 0;
@@ -330,6 +340,8 @@ namespace ahci {
             kprintf("AHCI: BAR5 missing\n");
             return false;
         }
+
+        pci_enable_bus_master(dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func);
 
         auto hba = reinterpret_cast<volatile HBARegs*>(
             vmm::map_mmio(abar_phys, 8192)
@@ -393,6 +405,8 @@ namespace ahci {
                 node.ops.read = ahci_read_devnode;
                 node.ops.write = ahci_write_devnode;
                 kdm::kdm_publish_devnode(node);
+                blk::Ops bops{ ahci_blk_read, ahci_blk_write };
+                blk::register_disk(dname, blk::Kind::AHCI, 512, 0, bops, disk);
             }
         }
 

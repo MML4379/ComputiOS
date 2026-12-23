@@ -22,6 +22,8 @@
 #include <drivers/input/ps2_register.hpp>
 #include <drivers/storage/ahci/ahci_register.hpp>
 #include <drivers/storage/ahci/ahci.hpp>
+#include <drivers/storage/block.hpp>
+#include <drivers/usb/xhci.hpp>
 #include <gfx/graphics.hpp>
 #include <gfx/boot_splash.hpp>
 #include <libk/memory.hpp>
@@ -62,6 +64,44 @@ static void enable_sse() {
     asm volatile("fninit");
 }
 
+static void dump_klog_on_screen(const char* header) {
+    if (!gfx::ready()) return;
+    gfx::clear(gfx::Color::hex(0x0B1018));
+    gfx::draw_text(12, 12, header, gfx::Color::hex(0xFF6B6B));
+
+    const char* log = serial_get_klog();
+    size_t len = serial_get_klog_len();
+    int32_t max_lines = ((int32_t)gfx::height() - 48) / 16;
+    if (max_lines < 10) max_lines = 10;
+
+    // Walk backward to show the last `max_lines` lines
+    size_t start = len;
+    int32_t lines = 0;
+    while (start > 0 && lines < max_lines) {
+        start--;
+        if (log[start] == '\n') lines++;
+    }
+    if (start > 0 && log[start] == '\n') start++;
+
+    int32_t max_cols = ((int32_t)gfx::width() - 24) / 8;
+    if (max_cols > 220) max_cols = 220;
+
+    int32_t y = 36;
+    size_t pos = start;
+    char line[224];
+    while (pos < len && y + 16 <= (int32_t)gfx::height()) {
+        int32_t col = 0;
+        while (pos < len && log[pos] != '\n') {
+            if (col < max_cols) line[col++] = log[pos];
+            pos++;
+        }
+        if (pos < len && log[pos] == '\n') pos++;
+        line[col] = '\0';
+        gfx::draw_text(12, y, line, gfx::Color::hex(0xD8E2EE));
+        y += 16;
+    }
+}
+
 extern "C" void kernel_main() {
     // 0. Enable SSE
     enable_sse();
@@ -83,7 +123,7 @@ extern "C" void kernel_main() {
     kputs("CPOSKRNL: GDT, TSS & IDT initialized.");
     kputs("CPOSKRNL: Logging to Serial Port COM1.");
     kputs(is_uefi ? "CPOSKRNL: Boot firmware: UEFI" : "CPOSKRNL: Boot firmware: Legacy BIOS");
-    kprintf("CPOSKRNL: CPFS LBA=0x%x ACPI RSDP=0x%x\n", (uint32_t)cpfs_start_lba, (uint32_t)acpi_rsdp_phys);
+    kprintf("CPOSKRNL: CPFS LBA=%x ACPI RSDP=%x\n", cpfs_start_lba, acpi_rsdp_phys);
 
     // 3. Memory
     pmm::init();
@@ -136,8 +176,10 @@ extern "C" void kernel_main() {
     ps2_kb_register();
     ps2_mouse_register();
 
-    // STORAGE DRIVER REGISTRATION
+    // STORAGE & USB DRIVER REGISTRATION
+    blk::init();
     ahci::register_driver();
+    xhci::register_driver();
 
     pci_init();
     kputs("CPOSKRNL: PCI initialized.");
@@ -153,21 +195,45 @@ extern "C" void kernel_main() {
     boot_splash::set_progress(65);
 
     uint8_t sector0[512] = {};
-    if (ahci::read_sectors(0, 0, 1, sector0)) {
-        kprintf("AHCI LBA0 read OK! sig=%x %x first4=%x %x %x %x\n",
+    if (blk::disk_count() > 0 && blk::read_sectors(0, 0, 1, sector0)) {
+        kprintf("BLK0 LBA0 read OK! sig=%x %x first4=%x %x %x %x\n",
                 sector0[510], sector0[511],
                 sector0[0], sector0[1], sector0[2], sector0[3]);
     } else {
-        kputs("AHCI LBA0 read FAILED!");
+        kputs("BLK0 LBA0 read skipped or FAILED!");
     }
 
     // 8. Filesystems
     vfs::init();
-    if (!cpfs::mount(0, cpfs_start_lba, "1:/")) {
-        kputs("CPOSKRNL: Failed to mount root volume '1:/'!");
+    int32_t root_disk = -1;
+    uint32_t ndisks = blk::disk_count();
+    for (uint32_t idx = 0; idx < ndisks; idx++) {
+        if (cpfs::mount(idx, cpfs_start_lba, "1:/")) {
+            root_disk = (int32_t)idx;
+            break;
+        }
+        if (cpfs_start_lba != boot::CPFS_BIOS_START_LBA &&
+            cpfs::mount(idx, boot::CPFS_BIOS_START_LBA, "1:/")) {
+            root_disk = (int32_t)idx;
+            break;
+        }
     }
-    if (!fat32::mount(1, 0, "2:/")) {
-        kputs("CPOSKRNL: No FAT32 volume found on disk 1");
+    if (root_disk < 0) {
+        kputs("CPOSKRNL: Failed to mount root volume '1:/'!");
+        dump_klog_on_screen("FATAL: Failed to mount 1:/ (no CPFS volume found on AHCI/USB) - Boot Log:");
+        for (;;) asm volatile("cli; hlt");
+    }
+
+    bool fat_mounted = false;
+    for (uint32_t idx = 0; idx < ndisks; idx++) {
+        if ((int32_t)idx == root_disk) continue;
+        if (fat32::mount(idx, 0, "2:/")) {
+            fat_mounted = true;
+            break;
+        }
+    }
+    if (!fat_mounted) {
+        kputs("CPOSKRNL: No secondary FAT32 volume mounted on '2:/'");
     }
     boot_splash::set_progress(85);
 
@@ -175,7 +241,10 @@ extern "C" void kernel_main() {
     kdm::kdm_bind_udm_drivers();
     boot_splash::set_progress(95);
 
-    elf::spawn("1:/cpos/system/login.elf");
+    if (!elf::spawn("1:/cpos/system/login.elf")) {
+        kputs("CPOSKRNL: Failed to spawn 1:/cpos/system/login.elf!");
+        gfx::boot_status("FATAL: Failed to spawn 1:/cpos/system/login.elf");
+    }
     boot_splash::set_progress(100);
 
     // 9. Interrupts on

@@ -21,3 +21,6 @@ inline PageFaultInfo decode_pf(uint64_t err) {
 
 extern "C" void exception_dispatch(InterruptFrame* frame);
 extern "C" uint64_t irq_dispatch(InterruptFrame* frame);
+using IrqVectorHandler = void(*)(void* ctx);
+uint8_t irq_alloc_msi_vector(IrqVectorHandler handler, void* ctx);
+void irq_register_poll_hook(IrqVectorHandler handler, void* ctx);

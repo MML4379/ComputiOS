@@ -51,6 +51,11 @@ namespace ps2 {
             return head == tail;
         }
 
+        size_t free_space() const {
+            size_t used = (head >= tail) ? (head - tail) : (N - tail + head);
+            return (N - 1) - used;
+        }
+
         bool push(uint8_t val) {
             size_t next_head = (head + 1) % N;
             if (next_head == tail) return false;
@@ -72,19 +77,24 @@ namespace ps2 {
     static Ring<256> mouse_ring;
     static obmgr::EventObject g_input_event;
     static bool g_input_event_ready = false;
+    static bool g_ps2_present = false;
 
     static inline void io_wait() { outb(0x80, 0); }
 
     static bool wait_in_empty(uint32_t timeout = 100000) {
         while (timeout--) {
-            if ((inb(STATUS_PORT) & ST_IN_FULL) == 0) return true;
+            uint8_t st = inb(STATUS_PORT);
+            if (st == 0xFF) return false;
+            if ((st & ST_IN_FULL) == 0) return true;
         }
         return false;
     }
 
     static bool wait_out_full(uint32_t timeout = 100000) {
         while (timeout--) {
-            if (inb(STATUS_PORT) & ST_OUT_FULL) return true;
+            uint8_t st = inb(STATUS_PORT);
+            if (st == 0xFF) return false;
+            if (st & ST_OUT_FULL) return true;
         }
         return false;
     }
@@ -92,7 +102,7 @@ namespace ps2 {
     static void drain_output() {
         for (int i = 0; i < 32; ++i) {
             uint8_t st = inb(STATUS_PORT);
-            if (!(st & ST_OUT_FULL)) break;
+            if (st == 0xFF || !(st & ST_OUT_FULL)) break;
             (void)inb(DATA_PORT);
         }
     }
@@ -118,11 +128,13 @@ namespace ps2 {
     }
 
     bool kb_write(uint8_t data) {
+        if (!g_ps2_present) return false;
         ScopedIrqLock guard(g_ps2_lock);
         return write_data(data);
     }
 
     bool mouse_write(uint8_t data) {
+        if (!g_ps2_present) return false;
         ScopedIrqLock guard(g_ps2_lock);
         if (!write_cmd(CMD_WRITE_AUX)) return false;
         return write_data(data);
@@ -154,6 +166,12 @@ namespace ps2 {
         kprintf("PS2: \\Events\\Input registered=%d\n", ev_ok ? 1 : 0);
         g_input_event_ready = ev_ok;
 
+        if (inb(STATUS_PORT) == 0xFF) {
+            g_ps2_present = false;
+            kputs("PS2: No 8042 controller present (USB HID input still available)");
+            return;
+        }
+
         write_cmd(CMD_DISABLE_KB);
         write_cmd(CMD_DISABLE_MOUSE);
         drain_output();
@@ -183,6 +201,7 @@ namespace ps2 {
 
         write_cmd(CMD_ENABLE_KB);
         write_cmd(CMD_ENABLE_MOUSE);
+        g_ps2_present = true;
 
         (void)mouse_write(0xF6);
         (void)expect_ack();
@@ -195,9 +214,10 @@ namespace ps2 {
     }
 
     void on_irq(uint8_t irq) {
+        if (!g_ps2_present) return;
         ScopedIrqLock guard(g_ps2_lock);
         uint8_t st = inb(STATUS_PORT);
-        if (!(st & ST_OUT_FULL)) return;
+        if (st == 0xFF || !(st & ST_OUT_FULL)) return;
 
         uint8_t data = inb(DATA_PORT);
 
@@ -213,6 +233,34 @@ namespace ps2 {
         }
 
         (void)irq;
+    }
+
+    void inject_kb_scancode(uint8_t sc) {
+        ScopedIrqLock guard(g_ps2_lock);
+        if (kb_ring.push(sc) && g_input_event_ready) {
+            obmgr::ob_signal(&g_input_event);
+        }
+    }
+
+    void inject_kb_ext_scancode(uint8_t sc) {
+        ScopedIrqLock guard(g_ps2_lock);
+        if (kb_ring.free_space() < 2) return;
+        kb_ring.push(0xE0);
+        kb_ring.push(sc);
+        if (g_input_event_ready) {
+            obmgr::ob_signal(&g_input_event);
+        }
+    }
+
+    void inject_mouse_packet(uint8_t b0, uint8_t b1, uint8_t b2) {
+        ScopedIrqLock guard(g_ps2_lock);
+        if (mouse_ring.free_space() < 3) return;
+        mouse_ring.push(b0);
+        mouse_ring.push(b1);
+        mouse_ring.push(b2);
+        if (g_input_event_ready) {
+            obmgr::ob_signal(&g_input_event);
+        }
     }
 
     bool kb_try_read(uint8_t* out) {

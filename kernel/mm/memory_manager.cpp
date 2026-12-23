@@ -5,10 +5,11 @@
 
 static const uint64_t PMM_MANAGED_BASE = 16ull * 1024 * 1024;
 static const uint64_t FRAME_SIZE = 4096;
-static const uint64_t PMM_MAX_FRAMES = 1024ull * 1024;
+// Keep all managed frames strictly below 4 GiB so every frame is safe for 32-bit and 64-bit DMA
+static const uint64_t PMM_MAX_FRAMES = (4ull * 1024 * 1024 * 1024 - PMM_MANAGED_BASE) / FRAME_SIZE;
 
 static Spinlock g_pmm_lock;
-static uint8_t pmm_bitmap[PMM_MAX_FRAMES / 8];
+static uint8_t pmm_bitmap[(PMM_MAX_FRAMES + 7) / 8];
 static uint64_t pmm_frames = 0;
 static uint64_t pmm_free = 0;
 static uint64_t pmm_total_mem = 0;
@@ -57,14 +58,14 @@ namespace pmm {
 
         for (uint32_t i = 0; i < e820_count; ++i) {
             const E820Entry& e = e820_entries[i];
-            kprintf("  E820[%u]: base=0x%x length=0x%x type=%u\n",
+            kprintf("  E820[%u]: base=%x length=%x type=%u\n",
                     i, e.base, e.length, e.type);
         }
 
         uint64_t max_usable_end = 0;
         for (uint32_t i = 0; i < e820_count; ++i) {
             const E820Entry& e = e820_entries[i];
-            if (e.type != 1) continue;
+            if (e.type != 1 || e.length == 0) continue;
 
             uint64_t region_end = e.base + e.length;
             if (region_end > max_usable_end) {
@@ -87,10 +88,10 @@ namespace pmm {
 
         for (uint32_t i = 0; i < e820_count; ++i) {
             const E820Entry& e = e820_entries[i];
-            if (e.type != 1) continue;
+            if (e.type != 1 || e.length == 0) continue;
 
-            uint64_t region_start = e.base;
-            uint64_t region_end = e.base + e.length;
+            uint64_t region_start = (e.base + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1);
+            uint64_t region_end = (e.base + e.length) & ~(FRAME_SIZE - 1);
 
             if (region_end <= PMM_MANAGED_BASE) continue;
             if (region_start < PMM_MANAGED_BASE) region_start = PMM_MANAGED_BASE;

@@ -11,7 +11,7 @@ I want this operating system to be able to play Crab Rave on YouTube, while rend
 You can see the roadmap at: [computios.web.app/#roadmap](https://computios.web.app/#roadmap)
 
 ## What I've built so far
-- A custom BIOS bootloader (cposload) with a built-in mini CPFS driver to load the kernel from the filesystem.
+- A custom BIOS/UEFI bootloader (cposload) with a built-in mini CPFS driver to load the kernel from the filesystem.
 - A 64-bit higher-half kernel with GDT, TSS, IDT, exception handling, COM1 serial logging, and a APIC tick system.
 - Physical memory manager (E820-based), virtual memory manager (4 GiB identity map + per-process address spaces), and a 256 MiB kernel heap.
 - A device/driver manager (KDM) with PCI bus scanning that binds devices to drivers on boot.
@@ -38,18 +38,17 @@ You can see the roadmap at: [computios.web.app/#roadmap](https://computios.web.a
 - Text Editor
 - Window Snap/Minimize
 - Clipboard
+- Real Hardware Support
+- xHCI support
+- USB Support
+- PCI-E MSI/MSI-X
 
 ## Current Work In Progress
-- UEFI support in cposload
-- Real Hardware Support
+
 
 ## What I'm planning to add in the future (in a loosely straight order)
 - Window resizing
-- UEFI Boot (GOP)
-- PCIe MSI/MSI-X
 - NVMe
-- xHCI USB 3.x
-- USB 2.0
 - Intel HDA
 - VirtIO-Net/e1000e/r8169 drivers
 - TCP/IP support

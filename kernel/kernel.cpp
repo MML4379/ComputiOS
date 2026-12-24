@@ -220,7 +220,7 @@ extern "C" void kernel_main() {
     }
     if (root_disk < 0) {
         kputs("CPOSKRNL: Failed to mount root volume '1:/'!");
-        dump_klog_on_screen("FATAL: Failed to mount 1:/ (no CPFS volume found on AHCI/USB) - Boot Log:");
+        dump_klog_on_screen("FATAL: Failed to mount 1:/ (no CPFS volume found) - Boot Log:");
         for (;;) asm volatile("cli; hlt");
     }
 
@@ -254,6 +254,7 @@ extern "C" void kernel_main() {
     // 10. Main Event Loop
     for (;;) {
         scheduler::reap();
+        xhci::poll_hotplug();
         asm volatile("hlt");
     }
 }

@@ -4,13 +4,14 @@
 #include <libk/spinlock.hpp>
 
 static const uint64_t PMM_MANAGED_BASE = 16ull * 1024 * 1024;
+static const uint64_t PMM_MAX_PHYS = 64ull * 1024 * 1024 * 1024;
 static const uint64_t FRAME_SIZE = 4096;
-// Keep all managed frames strictly below 4 GiB so every frame is safe for 32-bit and 64-bit DMA
-static const uint64_t PMM_MAX_FRAMES = (4ull * 1024 * 1024 * 1024 - PMM_MANAGED_BASE) / FRAME_SIZE;
+static const uint64_t PMM_MAX_FRAMES = (PMM_MAX_PHYS - PMM_MANAGED_BASE) / FRAME_SIZE;
 
 static Spinlock g_pmm_lock;
-static uint8_t pmm_bitmap[(PMM_MAX_FRAMES + 7) / 8];
+static uint8_t* pmm_bitmap = nullptr;
 static uint64_t pmm_frames = 0;
+static uint64_t pmm_usable_frames = 0;
 static uint64_t pmm_free = 0;
 static uint64_t pmm_total_mem = 0;
 static uint64_t pmm_next_hint = 0;
@@ -41,12 +42,29 @@ static E820Entry* get_e820_entries(uint32_t& count) {
     return (E820Entry*)0x00090010;
 }
 
+static uint64_t find_bitmap_phys(const E820Entry* entries, uint32_t count, uint64_t bytes, uint64_t max_addr) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const E820Entry& e = entries[i];
+        if (e.type != 1 || e.length == 0) continue;
+
+        uint64_t start = (e.base + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1);
+        uint64_t end = (e.base + e.length) & ~(FRAME_SIZE - 1);
+        if (start < PMM_MANAGED_BASE) start = PMM_MANAGED_BASE;
+        if (end > max_addr) end = max_addr;
+        if (end > start && (end - start) >= bytes) {
+            return start;
+        }
+    }
+    return 0;
+}
+
 namespace pmm {
     void init() {
         ScopedIrqLock guard(g_pmm_lock);
 
-        memset(pmm_bitmap, 0xFF, sizeof(pmm_bitmap));
+        pmm_bitmap = nullptr;
         pmm_frames = 0;
+        pmm_usable_frames = 0;
         pmm_free = 0;
         pmm_total_mem = 0;
         pmm_next_hint = 0;
@@ -68,10 +86,10 @@ namespace pmm {
             if (e.type != 1 || e.length == 0) continue;
 
             uint64_t region_end = e.base + e.length;
+            if (region_end > PMM_MAX_PHYS) region_end = PMM_MAX_PHYS;
             if (region_end > max_usable_end) {
                 max_usable_end = region_end;
             }
-            pmm_total_mem += e.length;
         }
 
         if (max_usable_end <= PMM_MANAGED_BASE) {
@@ -84,7 +102,24 @@ namespace pmm {
         if (frames_needed > PMM_MAX_FRAMES) {
             frames_needed = PMM_MAX_FRAMES;
         }
+
+        uint64_t bitmap_bytes = (frames_needed + 7) / 8;
+        uint64_t bitmap_frames = (bitmap_bytes + FRAME_SIZE - 1) / FRAME_SIZE;
+        uint64_t bitmap_alloc_bytes = bitmap_frames * FRAME_SIZE;
+
+        // Place bitmap below 32 MiB first (BIOS early map), else anywhere below 4 GiB
+        uint64_t bitmap_phys = find_bitmap_phys(e820_entries, e820_count, bitmap_alloc_bytes, 32ull * 1024 * 1024);
+        if (!bitmap_phys) {
+            bitmap_phys = find_bitmap_phys(e820_entries, e820_count, bitmap_alloc_bytes, 4ull * 1024 * 1024 * 1024);
+        }
+        if (!bitmap_phys) {
+            kprintf("CPOS_PMM: ERROR! Could not place PMM bitmap!\n");
+            return;
+        }
+
+        pmm_bitmap = reinterpret_cast<uint8_t*>(bitmap_phys);
         pmm_frames = frames_needed;
+        memset(pmm_bitmap, 0xFF, bitmap_alloc_bytes);
 
         for (uint32_t i = 0; i < e820_count; ++i) {
             const E820Entry& e = e820_entries[i];
@@ -95,6 +130,7 @@ namespace pmm {
 
             if (region_end <= PMM_MANAGED_BASE) continue;
             if (region_start < PMM_MANAGED_BASE) region_start = PMM_MANAGED_BASE;
+            if (region_end > PMM_MAX_PHYS) region_end = PMM_MAX_PHYS;
             if (region_start >= region_end) continue;
 
             uint64_t first_frame = (region_start - PMM_MANAGED_BASE) / FRAME_SIZE;
@@ -106,22 +142,41 @@ namespace pmm {
             for (uint64_t f = first_frame; f < last_frame; ++f) {
                 if (bitmap_test(f)) {
                     bitmap_clear(f);
+                    ++pmm_usable_frames;
                     ++pmm_free;
                 }
             }
         }
 
-        kprintf("CPOS_PMM: managed frames=%u free=%u (~%u MiB)\n",
-                pmm_frames, pmm_free, (pmm_free * FRAME_SIZE) / (1024 * 1024));
+        // Reserve the frames holding the bitmap itself
+        uint64_t bmp_first = phys_to_frame(bitmap_phys);
+        for (uint64_t i = 0; i < bitmap_frames; ++i) {
+            uint64_t f = bmp_first + i;
+            if (f < pmm_frames && !bitmap_test(f)) {
+                bitmap_set(f);
+                --pmm_free;
+            }
+        }
+
+        pmm_total_mem = pmm_usable_frames * FRAME_SIZE;
+        kprintf("CPOS_PMM: usable frames=%u free=%u (~%u MiB) bitmap=%x\n",
+                (uint32_t)pmm_usable_frames, (uint32_t)pmm_free,
+                (uint32_t)((pmm_free * FRAME_SIZE) / (1024 * 1024)), bitmap_phys);
     }
 
     uint64_t alloc_frame() {
         ScopedIrqLock guard(g_pmm_lock);
-        if (pmm_free == 0 || pmm_frames == 0) return 0;
+        if (!pmm_bitmap || pmm_free == 0 || pmm_frames == 0) return 0;
 
-        for (uint64_t n = 0; n < pmm_frames; ++n) {
+        uint64_t n = 0;
+        while (n < pmm_frames) {
             uint64_t f = pmm_next_hint + n;
             if (f >= pmm_frames) f -= pmm_frames;
+
+            if ((f & 7) == 0 && (f + 8) <= pmm_frames && pmm_bitmap[f / 8] == 0xFF) {
+                n += 8;
+                continue;
+            }
 
             if (!bitmap_test(f)) {
                 bitmap_set(f);
@@ -129,12 +184,13 @@ namespace pmm {
                 pmm_next_hint = (f + 1 < pmm_frames) ? (f + 1) : 0;
                 return frame_to_phys(f);
             }
+            ++n;
         }
         return 0;
     }
 
     void free_frame(uint64_t addr) {
-        if (addr < PMM_MANAGED_BASE) return;
+        if (!pmm_bitmap || addr < PMM_MANAGED_BASE) return;
         if ((addr % FRAME_SIZE) != 0) return;
 
         ScopedIrqLock guard(g_pmm_lock);
@@ -151,6 +207,6 @@ namespace pmm {
     }
 
     uint64_t total_memory() { return pmm_total_mem; }
-    uint64_t total_frames() { return pmm_frames; }
+    uint64_t total_frames() { return pmm_usable_frames; }
     uint64_t free_frames() { return __atomic_load_n(&pmm_free, __ATOMIC_RELAXED); }
 }

@@ -711,15 +711,31 @@ namespace cpfs {
                 kfree(blk);
                 return false;
             }
-            for (uint32_t b = 0; b < ext.block_count && copied < to_read; b++) {
-                if (!read_block(vol, ext.start_block + b, blk)) {
-                    kfree(blk);
-                    return false;
-                }
+            uint32_t b = 0;
+            while (b < ext.block_count && copied < to_read) {
                 size_t rem = to_read - copied;
-                size_t chunk = (rem > BLOCK_SIZE) ? BLOCK_SIZE : rem;
-                memcpy(dst + copied, blk, chunk);
-                copied += chunk;
+                uint32_t full_needed = (uint32_t)(rem / BLOCK_SIZE);
+                uint32_t avail = ext.block_count - b;
+
+                if (full_needed > 0) {
+                    uint32_t run = (full_needed < avail) ? full_needed : avail;
+                    if (run > 16) run = 16;
+                    uint64_t lba = vol->start_lba + (ext.start_block + b) * SECTORS_PER_BLK;
+                    if (!blk::read_sectors(vol->disk_idx, lba, run * SECTORS_PER_BLK, dst + copied)) {
+                        kfree(blk);
+                        return false;
+                    }
+                    copied += (size_t)run * BLOCK_SIZE;
+                    b += run;
+                } else {
+                    if (!read_block(vol, ext.start_block + b, blk)) {
+                        kfree(blk);
+                        return false;
+                    }
+                    memcpy(dst + copied, blk, rem);
+                    copied += rem;
+                    b++;
+                }
             }
         }
 

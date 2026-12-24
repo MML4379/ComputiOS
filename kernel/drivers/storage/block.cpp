@@ -35,9 +35,18 @@ namespace blk {
         if (!ops.read_sectors || sector_size == 0) return -1;
 
         ScopedIrqLock guard(g_blk_lock);
-        if (g_disk_count >= MAX_DISKS) return -1;
+        uint32_t id = MAX_DISKS;
+        for (uint32_t i = 0; i < g_disk_count; i++) {
+            if (!g_disks[i].used) {
+                id = i;
+                break;
+            }
+        }
+        if (id == MAX_DISKS) {
+            if (g_disk_count >= MAX_DISKS) return -1;
+            id = g_disk_count++;
+        }
 
-        uint32_t id = g_disk_count++;
         DiskSlot& s = g_disks[id];
         s.used = true;
         s.info.id = id;
@@ -56,6 +65,16 @@ namespace blk {
         kprintf("BLK: registered disk %u (%s, %s, %u B/sec)\n",
                 id, s.info.name[0] ? s.info.name : "disk", kind_name(kind), sector_size);
         return (int32_t)id;
+    }
+
+    void unregister_disk(uint32_t disk_id) {
+        ScopedIrqLock guard(g_blk_lock);
+        if (disk_id >= g_disk_count || !g_disks[disk_id].used) return;
+        kprintf("BLK: unregistered disk %u (%s)\n",
+                disk_id, g_disks[disk_id].info.name[0] ? g_disks[disk_id].info.name : "disk");
+        g_disks[disk_id].used = false;
+        g_disks[disk_id].ops = {};
+        g_disks[disk_id].ctx = nullptr;
     }
 
     uint32_t disk_count() {

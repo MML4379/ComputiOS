@@ -32,4 +32,7 @@ namespace blk {
 
     bool read_sectors(uint32_t disk_id, uint64_t lba, uint32_t count, void* buf);
     bool write_sectors(uint32_t disk_id, uint64_t lba, uint32_t count, const void* buf);
+
+    int32_t register_disk(const char* name, Kind kind, uint32_t sector_size, uint64_t sector_count, Ops ops, void* ctx);
+    void unregister_disk(uint32_t disk_id);
 }

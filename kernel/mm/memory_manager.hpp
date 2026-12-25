@@ -16,4 +16,5 @@ namespace pmm {
     uint64_t total_memory(); // in bytes
     uint64_t total_frames();
     uint64_t free_frames();
+    void reserve_range(uint64_t phys, uint64_t size);
 }

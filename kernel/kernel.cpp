@@ -17,13 +17,11 @@
 #include <mm/vmm.hpp>
 #include <mm/heap.hpp>
 #include <drivers/kdm.hpp>
+#include <drivers/kdrv_loader.hpp>
 #include <drivers/pci.hpp>
 #include <drivers/input/ps2.hpp>
 #include <drivers/input/ps2_register.hpp>
-#include <drivers/storage/ahci/ahci_register.hpp>
-#include <drivers/storage/ahci/ahci.hpp>
 #include <drivers/storage/block.hpp>
-#include <drivers/usb/xhci.hpp>
 #include <gfx/graphics.hpp>
 #include <gfx/boot_splash.hpp>
 #include <libk/memory.hpp>
@@ -74,7 +72,6 @@ static void dump_klog_on_screen(const char* header) {
     int32_t max_lines = ((int32_t)gfx::height() - 48) / 16;
     if (max_lines < 10) max_lines = 10;
 
-    // Walk backward to show the last `max_lines` lines
     size_t start = len;
     int32_t lines = 0;
     while (start > 0 && lines < max_lines) {
@@ -122,11 +119,17 @@ extern "C" void kernel_main() {
     kputs("CPOSKRNL: Getting Ready...");
     kputs("CPOSKRNL: GDT, TSS & IDT initialized.");
     kputs("CPOSKRNL: Logging to Serial Port COM1.");
-    kputs(is_uefi ? "CPOSKRNL: Boot firmware: UEFI" : "CPOSKRNL: Boot firmware: Legacy BIOS");
+    kputs(is_uefi ? "CPOSKRNL: Boot firmware is UEFI" : "CPOSKRNL: Boot firmware is Legacy BIOS");
     kprintf("CPOSKRNL: CPFS LBA=%x ACPI RSDP=%x\n", cpfs_start_lba, acpi_rsdp_phys);
 
     // 3. Memory
     pmm::init();
+    if (has_ext && bi.bootdrv_phys && bi.bootdrv_size) {
+        pmm::reserve_range(bi.bootdrv_phys, bi.bootdrv_size);
+    }
+    if (has_ext && bi.ramdisk_phys && bi.ramdisk_size) {
+        pmm::reserve_range(bi.ramdisk_phys, bi.ramdisk_size);
+    }
     vmm::init();
     heap_init();
     kputs("CPOSKRNL: Memory Management System initialized.");
@@ -176,10 +179,13 @@ extern "C" void kernel_main() {
     ps2_kb_register();
     ps2_mouse_register();
 
-    // STORAGE & USB DRIVER REGISTRATION
+    // BLOCK LAYER & MODULAR BOOT-START KERNEL DRIVERS (.drv)
     blk::init();
-    ahci::register_driver();
-    xhci::register_driver();
+    kdrv::init();
+    if (has_ext && bi.bootdrv_phys && bi.bootdrv_size) {
+        uint32_t loaded = kdrv::load_pack(bi.bootdrv_phys, bi.bootdrv_size);
+        kprintf("CPOSKRNL: Loaded %u boot-start kernel driver(s) from BOOTDRV.PAK\n", loaded);
+    }
 
     pci_init();
     kputs("CPOSKRNL: PCI initialized.");
@@ -237,8 +243,9 @@ extern "C" void kernel_main() {
     }
     boot_splash::set_progress(85);
 
-    // Userspace drivers + Login handoff
-    kdm::kdm_bind_udm_drivers();
+    // Remaining Ring 0 drivers (.drv) + Ring 3 UDM drivers (.elf) + Login handoff
+    kdm::kdm_load_kernel_drivers("1:/cpos/system/drivers");
+    kdm::kdm_bind_udm_drivers("1:/cpos/drivers");
     boot_splash::set_progress(95);
 
     if (!elf::spawn("1:/cpos/system/login.elf")) {
@@ -254,7 +261,7 @@ extern "C" void kernel_main() {
     // 10. Main Event Loop
     for (;;) {
         scheduler::reap();
-        xhci::poll_hotplug();
+        kdrv::poll_loop_hooks();
         asm volatile("hlt");
     }
 }

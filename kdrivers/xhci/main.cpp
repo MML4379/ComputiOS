@@ -1,18 +1,4 @@
-#include "xhci.hpp"
-#include <stdint.h>
-#include <stddef.h>
-#include <arch/x86_64/apic.hpp>
-#include <arch/x86_64/interrupt.hpp>
-#include <arch/x86_64/io.hpp>
-#include <drivers/kdm.hpp>
-#include <drivers/pci.hpp>
-#include <drivers/input/ps2.hpp>
-#include <drivers/storage/block.hpp>
-#include <libk/kprint.hpp>
-#include <libk/memory.hpp>
-#include <libk/spinlock.hpp>
-#include <mm/memory_manager.hpp>
-#include <mm/vmm.hpp>
+#include <kdrv_sdk.hpp>
 
 namespace xhci {
     constexpr uint32_t TRB_NORMAL = 1;
@@ -205,7 +191,7 @@ namespace xhci {
     };
 
     struct XhciController {
-        Spinlock lock;
+        kdrv_sdk::Spinlock lock;
         uint64_t mmio_base;
         uint64_t op_base;
         uint64_t rt_base;
@@ -262,21 +248,21 @@ namespace xhci {
 
     static void delay_ms(uint32_t ms) {
         for (uint32_t m = 0; m < ms; m++) {
-            uint8_t p61 = inb(0x61);
-            outb(0x61, (uint8_t)((p61 & 0xFDu) | 0x01u));
-            outb(0x43, 0xB0);
+            uint8_t p61 = kdrv_sdk::inb(0x61);
+            kdrv_sdk::outb(0x61, (uint8_t)((p61 & 0xFDu) | 0x01u));
+            kdrv_sdk::outb(0x43, 0xB0);
             uint16_t reload = 1193;
-            outb(0x42, (uint8_t)(reload & 0xFFu));
-            outb(0x42, (uint8_t)(reload >> 8));
+            kdrv_sdk::outb(0x42, (uint8_t)(reload & 0xFFu));
+            kdrv_sdk::outb(0x42, (uint8_t)(reload >> 8));
             for (uint32_t guard = 0; guard < 200000; guard++) {
-                if (inb(0x61) & 0x20u) break;
+                if (kdrv_sdk::inb(0x61) & 0x20u) break;
                 asm volatile("pause");
             }
         }
     }
 
     static bool init_ring(Ring* r) {
-        uint64_t p = pmm::alloc_frame();
+        uint64_t p = g_kapi->pmm_alloc_frame();
         if (!p) return false;
         memset((void*)p, 0, 4096);
         r->phys = p;
@@ -402,8 +388,8 @@ namespace xhci {
     static void emit_ps2_key(uint16_t code, bool pressed) {
         if (!code) return;
         uint8_t sc = (uint8_t)((code & 0x7Fu) | (pressed ? 0u : 0x80u));
-        if (code & 0x100u) ps2::inject_kb_ext_scancode(sc);
-        else ps2::inject_kb_scancode(sc);
+        if (code & 0x100u) g_kapi->input_inject_kb_ext_scancode(sc);
+        else g_kapi->input_inject_kb_scancode(sc);
     }
 
     static void release_hid_keys(HidDevice* dev) {
@@ -467,7 +453,7 @@ namespace xhci {
             uint8_t b0 = (uint8_t)(0x08u | btns | (dx < 0 ? 0x10u : 0u) | (dy < 0 ? 0x20u : 0u));
             uint8_t b1 = (uint8_t)(int8_t)dx;
             uint8_t b2 = (uint8_t)(int8_t)dy;
-            ps2::inject_mouse_packet(b0, b1, b2);
+            g_kapi->input_inject_mouse_packet(b0, b1, b2);
         }
     }
 
@@ -520,7 +506,6 @@ namespace xhci {
                             handle_hid_report(&h);
                             arm_hid_endpoint(hc, &h);
                         } else {
-                            // Device likely disconnected; let hotplug scan clean up instead of looping errors
                             __atomic_store_n(&hc->hotplug_pending, true, __ATOMIC_RELEASE);
                         }
                         handled = true;
@@ -815,7 +800,7 @@ namespace xhci {
 
             bool ok = false;
             {
-                ScopedIrqLock guard(dev->hc->lock);
+                kdrv_sdk::ScopedIrqLock guard(dev->hc->lock);
                 if (!dev->active || dev->block_size != 512) return false;
                 ok = msc_scsi_cmd_locked(dev, cdb, 10, ptr, chunk * 512u, !write);
             }
@@ -842,7 +827,6 @@ namespace xhci {
         if (!sr.active) return;
         sr.active = false;
 
-        // Recursively tear down any downstream devices attached to this slot if it is a hub
         for (uint32_t s = 1; s <= hc->max_slots; s++) {
             if (hc->slots[s].active && hc->slots[s].parent_hub_slot == slot_id) {
                 teardown_slot_locked(hc, (uint8_t)s);
@@ -854,10 +838,10 @@ namespace xhci {
             if (h.active && h.slot_id == slot_id) {
                 release_hid_keys(&h);
                 h.active = false;
-                if (h.ring.phys) pmm::free_frame(h.ring.phys);
-                if (h.buf_phys) pmm::free_frame(h.buf_phys);
+                if (h.ring.phys) g_kapi->pmm_free_frame(h.ring.phys);
+                if (h.buf_phys) g_kapi->pmm_free_frame(h.buf_phys);
                 memset(&h, 0, sizeof(h));
-                kprintf("xHCI: USB HID removed (slot=%u)\n", slot_id);
+                g_kapi->kprintf("xHCI: USB HID removed (slot=%u)\n", slot_id);
             }
         }
 
@@ -866,17 +850,17 @@ namespace xhci {
             if (m.active && m.slot_id == slot_id) {
                 m.active = false;
                 if (m.blk_disk_id >= 0) {
-                    blk::unregister_disk((uint32_t)m.blk_disk_id);
+                    g_kapi->blk_unregister_disk((uint32_t)m.blk_disk_id);
                 }
-                if (m.in_ring.phys) pmm::free_frame(m.in_ring.phys);
-                if (m.out_ring.phys) pmm::free_frame(m.out_ring.phys);
-                if (m.cbw_phys) pmm::free_frame(m.cbw_phys);
-                if (m.csw_phys) pmm::free_frame(m.csw_phys);
+                if (m.in_ring.phys) g_kapi->pmm_free_frame(m.in_ring.phys);
+                if (m.out_ring.phys) g_kapi->pmm_free_frame(m.out_ring.phys);
+                if (m.cbw_phys) g_kapi->pmm_free_frame(m.cbw_phys);
+                if (m.csw_phys) g_kapi->pmm_free_frame(m.csw_phys);
                 for (uint32_t p = 0; p < MSC_MAX_PAGES; p++) {
-                    if (m.data_pages[p]) pmm::free_frame(m.data_pages[p]);
+                    if (m.data_pages[p]) g_kapi->pmm_free_frame(m.data_pages[p]);
                 }
                 memset(&m, 0, sizeof(m));
-                kprintf("xHCI: USB Mass Storage removed (slot=%u)\n", slot_id);
+                g_kapi->kprintf("xHCI: USB Mass Storage removed (slot=%u)\n", slot_id);
             }
         }
 
@@ -884,17 +868,17 @@ namespace xhci {
             HubDevice& hub = hc->hubs[i];
             if (hub.active && hub.slot_id == slot_id) {
                 hub.active = false;
-                if (hub.int_ring.phys) pmm::free_frame(hub.int_ring.phys);
-                if (hub.int_buf_phys) pmm::free_frame(hub.int_buf_phys);
+                if (hub.int_ring.phys) g_kapi->pmm_free_frame(hub.int_ring.phys);
+                if (hub.int_buf_phys) g_kapi->pmm_free_frame(hub.int_buf_phys);
                 memset(&hub, 0, sizeof(hub));
-                kprintf("xHCI: USB Hub removed (slot=%u)\n", slot_id);
+                g_kapi->kprintf("xHCI: USB Hub removed (slot=%u)\n", slot_id);
             }
         }
 
         send_command_locked(hc, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)slot_id << 24), nullptr);
         reinterpret_cast<uint64_t*>(hc->dcbaa_phys)[slot_id] = 0;
-        if (sr.dev_ctx_phys) pmm::free_frame(sr.dev_ctx_phys);
-        if (sr.ep0.phys) pmm::free_frame(sr.ep0.phys);
+        if (sr.dev_ctx_phys) g_kapi->pmm_free_frame(sr.dev_ctx_phys);
+        if (sr.ep0.phys) g_kapi->pmm_free_frame(sr.ep0.phys);
         memset(&sr, 0, sizeof(sr));
     }
 
@@ -928,12 +912,12 @@ namespace xhci {
         dev.blk_disk_id = -1;
 
         auto cleanup_fail = [&]() {
-            if (dev.in_ring.phys) pmm::free_frame(dev.in_ring.phys);
-            if (dev.out_ring.phys) pmm::free_frame(dev.out_ring.phys);
-            if (dev.cbw_phys) pmm::free_frame(dev.cbw_phys);
-            if (dev.csw_phys) pmm::free_frame(dev.csw_phys);
+            if (dev.in_ring.phys) g_kapi->pmm_free_frame(dev.in_ring.phys);
+            if (dev.out_ring.phys) g_kapi->pmm_free_frame(dev.out_ring.phys);
+            if (dev.cbw_phys) g_kapi->pmm_free_frame(dev.cbw_phys);
+            if (dev.csw_phys) g_kapi->pmm_free_frame(dev.csw_phys);
             for (uint32_t p = 0; p < MSC_MAX_PAGES; p++) {
-                if (dev.data_pages[p]) pmm::free_frame(dev.data_pages[p]);
+                if (dev.data_pages[p]) g_kapi->pmm_free_frame(dev.data_pages[p]);
             }
             memset(&dev, 0, sizeof(dev));
         };
@@ -942,14 +926,14 @@ namespace xhci {
             cleanup_fail();
             return false;
         }
-        dev.cbw_phys = pmm::alloc_frame();
-        dev.csw_phys = pmm::alloc_frame();
+        dev.cbw_phys = g_kapi->pmm_alloc_frame();
+        dev.csw_phys = g_kapi->pmm_alloc_frame();
         if (!dev.cbw_phys || !dev.csw_phys) {
             cleanup_fail();
             return false;
         }
         for (uint32_t i = 0; i < MSC_MAX_PAGES; i++) {
-            dev.data_pages[i] = pmm::alloc_frame();
+            dev.data_pages[i] = g_kapi->pmm_alloc_frame();
             if (!dev.data_pages[i]) {
                 cleanup_fail();
                 return false;
@@ -987,7 +971,7 @@ namespace xhci {
         ep_out[4] = (out_mps >= 1024) ? 1024u : 512u;
 
         if (!send_command_locked(hc, in_ctx_phys, 0, (TRB_CONFIGURE_EP << 10) | ((uint32_t)slot_id << 24), nullptr)) {
-            kputs("xHCI: CONFIGURE_EP failed for USB Mass Storage");
+            g_kapi->kputs("xHCI: CONFIGURE_EP failed for USB Mass Storage");
             cleanup_fail();
             return false;
         }
@@ -1026,7 +1010,7 @@ namespace xhci {
             delay_ms(50);
         }
         if (!cap_ok) {
-            kputs("xHCI: SCSI READ_CAPACITY(10) failed");
+            g_kapi->kputs("xHCI: SCSI READ_CAPACITY(10) failed");
             cleanup_fail();
             return false;
         }
@@ -1040,9 +1024,9 @@ namespace xhci {
         char name[16] = "UsbDisk0";
         name[7] = (char)('0' + (g_usb_disk_seq++ % 10));
 
-        kprintf("xHCI: USB Mass Storage ready (%u blocks x %u B)\n", (uint32_t)dev.block_count, dev.block_size);
+        g_kapi->kprintf("xHCI: USB Mass Storage ready (%u blocks x %u B)\n", (uint32_t)dev.block_count, dev.block_size);
         blk::Ops ops{ msc_blk_read, msc_blk_write };
-        dev.blk_disk_id = blk::register_disk(name, blk::Kind::USB, dev.block_size, dev.block_count, ops, &dev);
+        dev.blk_disk_id = g_kapi->blk_register_disk(name, blk::Kind::USB, dev.block_size, dev.block_count, ops, &dev);
         return true;
     }
 
@@ -1059,9 +1043,9 @@ namespace xhci {
         memset(&dev, 0, sizeof(dev));
 
         if (!init_ring(&dev.ring)) return false;
-        dev.buf_phys = pmm::alloc_frame();
+        dev.buf_phys = g_kapi->pmm_alloc_frame();
         if (!dev.buf_phys) {
-            pmm::free_frame(dev.ring.phys);
+            g_kapi->pmm_free_frame(dev.ring.phys);
             memset(&dev, 0, sizeof(dev));
             return false;
         }
@@ -1090,9 +1074,9 @@ namespace xhci {
         ep_ctx[4] = (uint32_t)mps | ((uint32_t)mps << 16);
 
         if (!send_command_locked(hc, in_ctx_phys, 0, (TRB_CONFIGURE_EP << 10) | ((uint32_t)slot_id << 24), nullptr)) {
-            kputs("xHCI: CONFIGURE_EP failed for USB HID");
-            pmm::free_frame(dev.ring.phys);
-            pmm::free_frame(dev.buf_phys);
+            g_kapi->kputs("xHCI: CONFIGURE_EP failed for USB HID");
+            g_kapi->pmm_free_frame(dev.ring.phys);
+            g_kapi->pmm_free_frame(dev.buf_phys);
             memset(&dev, 0, sizeof(dev));
             return false;
         }
@@ -1107,8 +1091,8 @@ namespace xhci {
         dev.mps = mps;
 
         arm_hid_endpoint(hc, &dev);
-        kprintf("xHCI: USB HID %s ready (slot=%u ep=%u)\n",
-                is_keyboard ? "Keyboard" : "Mouse", slot_id, ep_num);
+        g_kapi->kprintf("xHCI: USB HID %s ready (slot=%u ep=%u)\n",
+                        is_keyboard ? "Keyboard" : "Mouse", slot_id, ep_num);
         return true;
     }
 
@@ -1121,7 +1105,7 @@ namespace xhci {
         if (!hub || !hub->active || !hc->slots[hub->slot_id].active) return;
         Ring* ep0 = &hc->slots[hub->slot_id].ep0;
 
-        uint64_t buf_phys = pmm::alloc_frame();
+        uint64_t buf_phys = g_kapi->pmm_alloc_frame();
         if (!buf_phys) return;
 
         bool hub_ok = true;
@@ -1143,7 +1127,7 @@ namespace xhci {
             bool connected = (st & 0x0001u) != 0;
             if (!connected) {
                 if (hub->port_connected[p]) {
-                    kprintf("xHCI: hub slot %u port %u disconnected\n", hub->slot_id, p);
+                    g_kapi->kprintf("xHCI: hub slot %u port %u disconnected\n", hub->slot_id, p);
                     teardown_port_children_locked(hc, hub->slot_id, p);
                     hub->port_connected[p] = false;
                 }
@@ -1220,13 +1204,13 @@ namespace xhci {
             }
 
             uint32_t child_route = hub->route_string | ((uint32_t)(p & 0xFu) << (hub->depth * 4u));
-            kprintf("xHCI: hub slot %u port %u device connected (speed=%u)\n", hub->slot_id, p, child_speed);
+            g_kapi->kprintf("xHCI: hub slot %u port %u device connected (speed=%u)\n", hub->slot_id, p, child_speed);
             hub->port_connected[p] = true;
             enumerate_device_locked(hc, hub->root_port_id, hub->slot_id, p, child_route,
                                     (uint8_t)(hub->depth + 1), child_speed, child_tt_slot, child_tt_port);
         }
 
-        pmm::free_frame(buf_phys);
+        g_kapi->pmm_free_frame(buf_phys);
         hub->status_dirty = false;
         if (hub_ok && hub->active) {
             arm_hub_endpoint(hc, hub);
@@ -1250,7 +1234,7 @@ namespace xhci {
         uint16_t desc_len = (speed >= 4) ? 12u : 9u;
         memset((void*)ctrl_buf_phys, 0, 64);
         if (!control_transfer_locked(hc, slot_id, ep0, 0xA0, 6, desc_val, 0, desc_len, ctrl_buf_phys)) {
-            kprintf("xHCI: hub slot %u GET_HUB_DESCRIPTOR failed\n", slot_id);
+            g_kapi->kprintf("xHCI: hub slot %u GET_HUB_DESCRIPTOR failed\n", slot_id);
             return;
         }
 
@@ -1287,7 +1271,7 @@ namespace xhci {
         }
 
         if (int_ep_num > 0 && init_ring(&hub.int_ring)) {
-            hub.int_buf_phys = pmm::alloc_frame();
+            hub.int_buf_phys = g_kapi->pmm_alloc_frame();
             if (hub.int_buf_phys) {
                 memset((void*)hub.int_buf_phys, 0, 4096);
                 uint8_t hub_dci = (uint8_t)(int_ep_num * 2u + 1u);
@@ -1306,15 +1290,15 @@ namespace xhci {
                 ep_ctx[3] = (uint32_t)(hub.int_ring.phys >> 32);
                 ep_ctx[4] = (uint32_t)hub.int_mps | ((uint32_t)hub.int_mps << 16);
             } else {
-                pmm::free_frame(hub.int_ring.phys);
+                g_kapi->pmm_free_frame(hub.int_ring.phys);
                 hub.int_ring = {};
             }
         }
 
         if (!send_command_locked(hc, in_ctx_phys, 0, (TRB_CONFIGURE_EP << 10) | ((uint32_t)slot_id << 24), nullptr)) {
-            kprintf("xHCI: hub slot %u CONFIGURE_EP failed\n", slot_id);
-            if (hub.int_ring.phys) pmm::free_frame(hub.int_ring.phys);
-            if (hub.int_buf_phys) pmm::free_frame(hub.int_buf_phys);
+            g_kapi->kprintf("xHCI: hub slot %u CONFIGURE_EP failed\n", slot_id);
+            if (hub.int_ring.phys) g_kapi->pmm_free_frame(hub.int_ring.phys);
+            if (hub.int_buf_phys) g_kapi->pmm_free_frame(hub.int_buf_phys);
             memset(&hub, 0, sizeof(hub));
             return;
         }
@@ -1329,7 +1313,7 @@ namespace xhci {
         hub.tt_port_num = tt_port_num;
         hub.num_ports = num_ports;
 
-        kprintf("xHCI: USB Hub slot %u ready (%u ports, depth=%u)\n", slot_id, num_ports, depth);
+        g_kapi->kprintf("xHCI: USB Hub slot %u ready (%u ports, depth=%u)\n", slot_id, num_ports, depth);
 
         for (uint8_t p = 1; p <= num_ports; p++) {
             control_transfer_locked(hc, slot_id, ep0, 0x23, 3, 8, p, 0, 0);
@@ -1345,21 +1329,21 @@ namespace xhci {
                                         uint8_t speed, uint8_t tt_slot_id, uint8_t tt_port_num) {
         Trb evt{};
         if (!send_command_locked(hc, 0, 0, TRB_ENABLE_SLOT << 10, &evt)) {
-            kprintf("xHCI: ENABLE_SLOT failed (root_port=%u)\n", root_port_id);
+            g_kapi->kprintf("xHCI: ENABLE_SLOT failed (root_port=%u)\n", root_port_id);
             return;
         }
         uint8_t slot_id = (uint8_t)((evt.control >> 24) & 0xFFu);
         if (slot_id == 0 || slot_id > hc->max_slots) return;
 
-        uint64_t dev_ctx_phys = pmm::alloc_frame();
-        uint64_t in_ctx_phys = pmm::alloc_frame();
-        uint64_t ctrl_buf_phys = pmm::alloc_frame();
+        uint64_t dev_ctx_phys = g_kapi->pmm_alloc_frame();
+        uint64_t in_ctx_phys = g_kapi->pmm_alloc_frame();
+        uint64_t ctrl_buf_phys = g_kapi->pmm_alloc_frame();
         Ring ep0{};
         if (!dev_ctx_phys || !in_ctx_phys || !ctrl_buf_phys || !init_ring(&ep0)) {
-            if (dev_ctx_phys) pmm::free_frame(dev_ctx_phys);
-            if (in_ctx_phys) pmm::free_frame(in_ctx_phys);
-            if (ctrl_buf_phys) pmm::free_frame(ctrl_buf_phys);
-            if (ep0.phys) pmm::free_frame(ep0.phys);
+            if (dev_ctx_phys) g_kapi->pmm_free_frame(dev_ctx_phys);
+            if (in_ctx_phys) g_kapi->pmm_free_frame(in_ctx_phys);
+            if (ctrl_buf_phys) g_kapi->pmm_free_frame(ctrl_buf_phys);
+            if (ep0.phys) g_kapi->pmm_free_frame(ep0.phys);
             send_command_locked(hc, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)slot_id << 24), nullptr);
             return;
         }
@@ -1396,9 +1380,9 @@ namespace xhci {
         ep0_ctx[4] = 8u;
 
         if (!send_command_locked(hc, in_ctx_phys, 0, (TRB_ADDRESS_DEVICE << 10) | ((uint32_t)slot_id << 24), nullptr)) {
-            kprintf("xHCI: ADDRESS_DEVICE failed (root_port=%u route=%x)\n", root_port_id, route_string);
-            pmm::free_frame(in_ctx_phys);
-            pmm::free_frame(ctrl_buf_phys);
+            g_kapi->kprintf("xHCI: ADDRESS_DEVICE failed (root_port=%u route=%x)\n", root_port_id, route_string);
+            g_kapi->pmm_free_frame(in_ctx_phys);
+            g_kapi->pmm_free_frame(ctrl_buf_phys);
             teardown_slot_locked(hc, slot_id);
             return;
         }
@@ -1406,9 +1390,9 @@ namespace xhci {
 
         memset((void*)ctrl_buf_phys, 0, 64);
         if (!control_transfer_locked(hc, slot_id, &sr.ep0, 0x80, 6, 0x0100, 0, 8, ctrl_buf_phys)) {
-            kprintf("xHCI: GET_DEV_DESC(8) failed on slot %u\n", slot_id);
-            pmm::free_frame(in_ctx_phys);
-            pmm::free_frame(ctrl_buf_phys);
+            g_kapi->kprintf("xHCI: GET_DEV_DESC(8) failed on slot %u\n", slot_id);
+            g_kapi->pmm_free_frame(in_ctx_phys);
+            g_kapi->pmm_free_frame(ctrl_buf_phys);
             teardown_slot_locked(hc, slot_id);
             return;
         }
@@ -1423,21 +1407,21 @@ namespace xhci {
         }
 
         if (!control_transfer_locked(hc, slot_id, &sr.ep0, 0x80, 6, 0x0100, 0, 18, ctrl_buf_phys)) {
-            kprintf("xHCI: GET_DEV_DESC(18) failed on slot %u\n", slot_id);
-            pmm::free_frame(in_ctx_phys);
-            pmm::free_frame(ctrl_buf_phys);
+            g_kapi->kprintf("xHCI: GET_DEV_DESC(18) failed on slot %u\n", slot_id);
+            g_kapi->pmm_free_frame(in_ctx_phys);
+            g_kapi->pmm_free_frame(ctrl_buf_phys);
             teardown_slot_locked(hc, slot_id);
             return;
         }
 
         uint8_t dev_class = dd->bDeviceClass;
         uint8_t dev_proto = dd->bDeviceProtocol;
-        kprintf("xHCI: slot %u VID=%x PID=%x class=%x\n", slot_id, dd->idVendor, dd->idProduct, dev_class);
+        g_kapi->kprintf("xHCI: slot %u VID=%x PID=%x class=%x\n", slot_id, dd->idVendor, dd->idProduct, dev_class);
 
         memset((void*)ctrl_buf_phys, 0, 64);
         if (!control_transfer_locked(hc, slot_id, &sr.ep0, 0x80, 6, 0x0200, 0, 9, ctrl_buf_phys)) {
-            pmm::free_frame(in_ctx_phys);
-            pmm::free_frame(ctrl_buf_phys);
+            g_kapi->pmm_free_frame(in_ctx_phys);
+            g_kapi->pmm_free_frame(ctrl_buf_phys);
             teardown_slot_locked(hc, slot_id);
             return;
         }
@@ -1447,16 +1431,16 @@ namespace xhci {
 
         memset((void*)ctrl_buf_phys, 0, total_len);
         if (!control_transfer_locked(hc, slot_id, &sr.ep0, 0x80, 6, 0x0200, 0, total_len, ctrl_buf_phys)) {
-            pmm::free_frame(in_ctx_phys);
-            pmm::free_frame(ctrl_buf_phys);
+            g_kapi->pmm_free_frame(in_ctx_phys);
+            g_kapi->pmm_free_frame(ctrl_buf_phys);
             teardown_slot_locked(hc, slot_id);
             return;
         }
         uint8_t cfg_val = cfg->bConfigurationValue;
 
         if (!control_transfer_locked(hc, slot_id, &sr.ep0, 0x00, 9, cfg_val, 0, 0, 0)) {
-            pmm::free_frame(in_ctx_phys);
-            pmm::free_frame(ctrl_buf_phys);
+            g_kapi->pmm_free_frame(in_ctx_phys);
+            g_kapi->pmm_free_frame(ctrl_buf_phys);
             teardown_slot_locked(hc, slot_id);
             return;
         }
@@ -1487,8 +1471,8 @@ namespace xhci {
                                    tt_slot_id, tt_port_num, dev_proto, &sr.ep0,
                                    hub_int_ep, hub_int_mps, hub_int_iv,
                                    in_ctx_phys, dev_ctx_phys, ctrl_buf_phys);
-            pmm::free_frame(in_ctx_phys);
-            pmm::free_frame(ctrl_buf_phys);
+            g_kapi->pmm_free_frame(in_ctx_phys);
+            g_kapi->pmm_free_frame(ctrl_buf_phys);
             return;
         }
 
@@ -1542,8 +1526,8 @@ namespace xhci {
             off += dlen;
         }
 
-        pmm::free_frame(in_ctx_phys);
-        pmm::free_frame(ctrl_buf_phys);
+        g_kapi->pmm_free_frame(in_ctx_phys);
+        g_kapi->pmm_free_frame(ctrl_buf_phys);
     }
 
     static void enumerate_port_locked(XhciController* hc, uint32_t port_idx) {
@@ -1564,14 +1548,14 @@ namespace xhci {
                 delay_ms(1);
             }
             if (!reset_ok) {
-                kprintf("xHCI: port %u reset timeout (sc=%x)\n", port_id, sc);
+                g_kapi->kprintf("xHCI: port %u reset timeout (sc=%x)\n", port_id, sc);
                 return;
             }
             wr32(portsc_addr, (sc & PORTSC_RWS_MASK) | PORTSC_CHANGE_BITS);
             delay_ms(20);
             sc = rd32(portsc_addr);
             if (!(sc & PORTSC_PED)) {
-                kprintf("xHCI: port %u not enabled after reset (sc=%x)\n", port_id, sc);
+                g_kapi->kprintf("xHCI: port %u not enabled after reset (sc=%x)\n", port_id, sc);
                 return;
             }
         } else {
@@ -1580,7 +1564,7 @@ namespace xhci {
         }
 
         uint8_t speed = (uint8_t)((sc >> 10) & 0xFu);
-        kprintf("xHCI: port %u enabled (speed=%u)\n", port_id, speed);
+        g_kapi->kprintf("xHCI: port %u enabled (speed=%u)\n", port_id, speed);
         hc->root_port_connected[port_idx] = true;
         enumerate_device_locked(hc, port_id, 0, (uint8_t)port_id, 0, 0, speed, 0, 0);
     }
@@ -1599,7 +1583,7 @@ namespace xhci {
                     wr32(portsc_addr, (sc & PORTSC_RWS_MASK) | PORTSC_CHANGE_BITS);
                 }
                 if (hc->root_port_connected[p]) {
-                    kprintf("xHCI: port %u disconnected\n", port_id);
+                    g_kapi->kprintf("xHCI: port %u disconnected\n", port_id);
                     teardown_port_children_locked(hc, 0, port_id);
                     hc->root_port_connected[p] = false;
                 }
@@ -1608,7 +1592,7 @@ namespace xhci {
 
             if (hc->root_port_connected[p]) {
                 if (csc || !ped) {
-                    kprintf("xHCI: port %u re-enumerating (sc=%x)\n", port_id, sc);
+                    g_kapi->kprintf("xHCI: port %u re-enumerating (sc=%x)\n", port_id, sc);
                     teardown_port_children_locked(hc, 0, port_id);
                     hc->root_port_connected[p] = false;
                 } else {
@@ -1619,7 +1603,6 @@ namespace xhci {
                 }
             }
 
-            // Newly connected root port: debounce before reset
             if (sc & PORTSC_CHANGE_BITS) {
                 wr32(portsc_addr, (sc & PORTSC_RWS_MASK) | PORTSC_CHANGE_BITS);
             }
@@ -1629,7 +1612,6 @@ namespace xhci {
             }
         }
 
-        // Scan any active hubs that reported a port status change (or whose interrupt endpoint stopped)
         for (uint32_t i = 0; i < MAX_HUB_DEVS; i++) {
             HubDevice& hub = hc->hubs[i];
             if (hub.active && (hub.status_dirty || !hub.int_armed)) {
@@ -1651,7 +1633,7 @@ namespace xhci {
                         delay_ms(1);
                     }
                     if (rd32(mmio_base + xecp) & (1u << 16)) {
-                        kputs("xHCI: BIOS handoff timed out, forcing ownership");
+                        g_kapi->kputs("xHCI: BIOS handoff timed out, forcing ownership");
                         wr32(mmio_base + xecp, (rd32(mmio_base + xecp) & ~(1u << 16)) | (1u << 24));
                     }
                 }
@@ -1666,21 +1648,21 @@ namespace xhci {
     }
 
     static bool xhci_probe(kdm::Device* dev) {
-        kprintf("xHCI: probing PCI device (%x:%x:%x)\n",
-                dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func);
+        g_kapi->kprintf("xHCI: probing PCI device (%x:%x:%x)\n",
+                        dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func);
 
         PciBar bar0{};
-        if (!pci_read_bar(dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func, 0, &bar0) || bar0.is_io) {
-            kputs("xHCI: BAR0 missing or invalid");
+        if (!g_kapi->pci_read_bar(dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func, 0, &bar0) || bar0.is_io) {
+            g_kapi->kputs("xHCI: BAR0 missing or invalid");
             return false;
         }
 
-        pci_enable_bus_master(dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func);
+        g_kapi->pci_enable_bus_master(dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func);
 
         size_t map_sz = (bar0.size > 0x100000ULL) ? 0x100000ULL : (size_t)bar0.size;
-        uint64_t mmio = vmm::map_mmio(bar0.base, map_sz);
+        uint64_t mmio = g_kapi->vmm_map_mmio(bar0.base, map_sz);
         if (!mmio) {
-            kputs("xHCI: failed to map MMIO");
+            g_kapi->kputs("xHCI: failed to map MMIO");
             return false;
         }
 
@@ -1720,18 +1702,18 @@ namespace xhci {
             delay_ms(1);
         }
         if ((rd32(hc->op_base + 0x00) & (1u << 1)) || (rd32(hc->op_base + 0x04) & (1u << 11))) {
-            kputs("xHCI: controller reset timed out");
+            g_kapi->kputs("xHCI: controller reset timed out");
             delete hc;
             return false;
         }
 
         wr32(hc->op_base + 0x38, hc->max_slots);
 
-        hc->dcbaa_phys = pmm::alloc_frame();
-        hc->evt_phys = pmm::alloc_frame();
-        hc->erst_phys = pmm::alloc_frame();
+        hc->dcbaa_phys = g_kapi->pmm_alloc_frame();
+        hc->evt_phys = g_kapi->pmm_alloc_frame();
+        hc->erst_phys = g_kapi->pmm_alloc_frame();
         if (!hc->dcbaa_phys || !hc->evt_phys || !hc->erst_phys || !init_ring(&hc->cmd_ring)) {
-            kputs("xHCI: failed to allocate DMA rings");
+            g_kapi->kputs("xHCI: failed to allocate DMA rings");
             delete hc;
             return false;
         }
@@ -1748,12 +1730,12 @@ namespace xhci {
         uint32_t max_sp = (sp_hi << 5) | sp_lo;
         if (max_sp > 0) {
             if (max_sp > 512) max_sp = 512;
-            uint64_t sp_arr_phys = pmm::alloc_frame();
+            uint64_t sp_arr_phys = g_kapi->pmm_alloc_frame();
             if (sp_arr_phys) {
                 auto* sp_arr = reinterpret_cast<uint64_t*>(sp_arr_phys);
                 memset(sp_arr, 0, 4096);
                 for (uint32_t i = 0; i < max_sp; i++) {
-                    uint64_t p = pmm::alloc_frame();
+                    uint64_t p = g_kapi->pmm_alloc_frame();
                     if (p) memset((void*)p, 0, 4096);
                     sp_arr[i] = p;
                 }
@@ -1775,13 +1757,13 @@ namespace xhci {
         wr32(hc->rt_base + 0x20 + 0x04, 0x000001F4u);
         wr32(hc->rt_base + 0x20 + 0x00, 0x03u);
 
-        uint8_t bsp_lapic = (uint8_t)apic::lapic_id();
-        uint8_t vec = irq_alloc_msi_vector(xhci_irq_handler, hc);
-        if (vec && pci_enable_msi_or_msix(dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func, vec, bsp_lapic)) {
+        uint8_t bsp_lapic = (uint8_t)g_kapi->apic_lapic_id();
+        uint8_t vec = g_kapi->irq_alloc_msi_vector(xhci_irq_handler, hc);
+        if (vec && g_kapi->pci_enable_msi_or_msix(dev->u.pci.bus, dev->u.pci.slot, dev->u.pci.func, vec, bsp_lapic)) {
             hc->msi_enabled = true;
-            kprintf("xHCI: MSI/MSI-X enabled on vector %u\n", vec);
+            g_kapi->kprintf("xHCI: MSI/MSI-X enabled on vector %u\n", vec);
         }
-        irq_register_poll_hook(xhci_poll_hook, hc);
+        g_kapi->irq_register_poll_hook(xhci_poll_hook, hc);
 
         wr32(hc->op_base + 0x00, (1u << 0) | (1u << 2));
         for (uint32_t ms = 0; ms < 500; ms++) {
@@ -1798,15 +1780,15 @@ namespace xhci {
         }
         delay_ms(300);
 
-        kprintf("xHCI: online (ports=%u slots=%u ctx=%uB scratchpads=%u)\n",
-                hc->max_ports, hc->max_slots, hc->ctx_size, max_sp);
+        g_kapi->kprintf("xHCI: online (ports=%u slots=%u ctx=%uB scratchpads=%u)\n",
+                        hc->max_ports, hc->max_slots, hc->ctx_size, max_sp);
 
         dev->driver_data = hc;
 
         uint32_t msc_cnt = 0;
         uint32_t hid_cnt = 0;
         {
-            ScopedIrqLock guard(hc->lock);
+            kdrv_sdk::ScopedIrqLock guard(hc->lock);
             for (uint32_t p = 0; p < hc->max_ports; p++) {
                 enumerate_port_locked(hc, p);
             }
@@ -1820,25 +1802,29 @@ namespace xhci {
             g_controllers[g_controller_count++] = hc;
         }
 
-        kprintf("xHCI: controller done (%u USB disks, %u HID devices)\n", msc_cnt, hid_cnt);
+        g_kapi->kprintf("xHCI: controller done (%u USB disks, %u HID devices)\n", msc_cnt, hid_cnt);
         return true;
     }
 
-    void poll_hotplug() {
+    static void poll_hotplug() {
         for (uint32_t i = 0; i < g_controller_count; i++) {
             XhciController* hc = g_controllers[i];
             if (!hc) continue;
 
             if (!hc->msi_enabled || hc->msi_count == 0) {
-                ScopedIrqLock guard(hc->lock);
+                kdrv_sdk::ScopedIrqLock guard(hc->lock);
                 poll_events_locked(hc);
             }
 
             if (__atomic_exchange_n(&hc->hotplug_pending, false, __ATOMIC_ACQ_REL)) {
-                ScopedIrqLock guard(hc->lock);
+                kdrv_sdk::ScopedIrqLock guard(hc->lock);
                 process_hotplug_locked(hc);
             }
         }
+    }
+
+    static void hotplug_loop_cb(void*) {
+        poll_hotplug();
     }
 
     static const kdm::MatchRule g_xhci_rules[] = {
@@ -1855,8 +1841,11 @@ namespace xhci {
         .match = nullptr,
         .priority = 0,
     };
+}
 
-    void register_driver() {
-        kdm::kdm_register_driver(g_xhci_driver);
-    }
+extern "C" KDRV_EXPORT bool drv_entry(const kapi::KernelApi* api) {
+    if (!api || api->abi_version != kapi::KDRV_ABI_VERSION) return false;
+    g_kapi = api;
+    g_kapi->register_loop_hook(xhci::hotplug_loop_cb, nullptr);
+    return g_kapi->kdm_register_driver(xhci::g_xhci_driver);
 }

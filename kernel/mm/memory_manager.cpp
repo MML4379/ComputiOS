@@ -206,6 +206,25 @@ namespace pmm {
         }
     }
 
+    void reserve_range(uint64_t phys, uint64_t size) {
+        if (!pmm_bitmap || size == 0) return;
+        ScopedIrqLock guard(g_pmm_lock);
+        uint64_t start = phys & ~(FRAME_SIZE - 1);
+        uint64_t end = (phys + size + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1);
+        if (end <= PMM_MANAGED_BASE) return;
+        if (start < PMM_MANAGED_BASE) start = PMM_MANAGED_BASE;
+        uint64_t first = (start - PMM_MANAGED_BASE) / FRAME_SIZE;
+        uint64_t last = (end - PMM_MANAGED_BASE) / FRAME_SIZE;
+        if (first >= pmm_frames) return;
+        if (last > pmm_frames) last = pmm_frames;
+        for (uint64_t f = first; f < last; ++f) {
+            if (!bitmap_test(f)) {
+                bitmap_set(f);
+                if (pmm_free > 0) --pmm_free;
+            }
+        }
+    }
+
     uint64_t total_memory() { return pmm_total_mem; }
     uint64_t total_frames() { return pmm_usable_frames; }
     uint64_t free_frames() { return __atomic_load_n(&pmm_free, __ATOMIC_RELAXED); }

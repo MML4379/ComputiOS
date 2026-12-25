@@ -15,13 +15,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 BUILD_DIR = ROOT / "build"
 OBJ_DIR = BUILD_DIR / "obj"
+KDRV_BUILD = BUILD_DIR / "kdrv"
 USER_BUILD = BUILD_DIR / "user"
 
 BOOT_DIR = ROOT / "boot"
 KERNEL_DIR = ROOT / "kernel"
+KDRV_DIR = ROOT / "kdrivers"
 SDK_DIR = ROOT / "sdk"
 BASE_DIR = ROOT / "base"
 ASSETS_DIR = ROOT / "assets"
+
+BOOT_START_KDRVS = ["ahci", "xhci"]
 
 BLOCK_SIZE = 4096
 DISK_SIZE_BYTES = 32 * 1024 * 1024
@@ -156,6 +160,39 @@ def compile_cxx(clangxx: str, flags: list[str], src: Path, obj: Path) -> None:
             "-MMD", "-MF", str(dep),
             "-c", str(src), "-o", str(obj),
         ])
+
+
+def wrap_cpos_drv(name: str, elf_path: Path, out_drv: Path, flags: int = 0) -> None:
+    payload = elf_path.read_bytes()
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    name_bytes = name.encode("ascii")[:31]
+    hdr = bytearray(64)
+    struct.pack_into("<8sIIII", hdr, 0, b"CPDRV001", 1, flags, len(payload), crc)
+    hdr[24 : 24 + len(name_bytes)] = name_bytes
+    out_drv.write_bytes(bytes(hdr) + payload)
+
+
+def build_bootdrv_pack(drv_paths: dict[str, Path], boot_names: list[str], out_pack: Path) -> None:
+    missing = [n for n in boot_names if n not in drv_paths]
+    if missing:
+        raise RuntimeError(
+            f"Boot-start kernel drivers missing from kdrivers/*/main.cpp: {missing} "
+            f"(discovered: {sorted(drv_paths.keys())})"
+        )
+    selected = [(n, drv_paths[n].read_bytes()) for n in boot_names]
+    hdr_size = 16 + len(selected) * 40
+    offset = hdr_size
+    buf = bytearray(hdr_size)
+    struct.pack_into("<IIII", buf, 0, 0x50445043, 1, len(selected), 0)
+    for idx, (name, data) in enumerate(selected):
+        off = 16 + idx * 40
+        nb = name.encode("ascii")[:31]
+        buf[off : off + len(nb)] = nb
+        struct.pack_into("<II", buf, off + 32, offset, len(data))
+        offset += len(data)
+    for _, data in selected:
+        buf.extend(data)
+    out_pack.write_bytes(bytes(buf))
 
 
 def write_cpfs_volume(
@@ -319,7 +356,14 @@ def write_cpfs_volume(
     f.write(sb)
 
 
-def write_fat32_esp(f, part_lba: int, part_sectors: int, bootx64_efi: Path, kernel_bin: Path) -> None:
+def write_fat32_esp(
+    f,
+    part_lba: int,
+    part_sectors: int,
+    bootx64_efi: Path,
+    kernel_bin: Path,
+    bootdrv_pak: Path,
+) -> None:
     sector_size = 512
     spc = 1
     reserved = 32
@@ -330,13 +374,16 @@ def write_fat32_esp(f, part_lba: int, part_sectors: int, bootx64_efi: Path, kern
 
     efi_bytes = bootx64_efi.read_bytes()
     krnl_bytes = kernel_bin.read_bytes()
+    pak_bytes = bootdrv_pak.read_bytes()
     efi_clus_cnt = max(1, math.ceil(len(efi_bytes) / sector_size))
     krnl_clus_cnt = max(1, math.ceil(len(krnl_bytes) / sector_size))
+    pak_clus_cnt = max(1, math.ceil(len(pak_bytes) / sector_size))
 
-    # Clusters: 2=root, 3=/EFI, 4=/EFI/BOOT, 5=/EFI/CPOS, 6..=BOOTX64.EFI, next..=CPOSKRNL.BIN
+    # Clusters: 2=root, 3=/EFI, 4=/EFI/BOOT, 5=/EFI/CPOS, 6..=BOOTX64.EFI, CPOSKRNL.BIN, BOOTDRV.PAK
     efi_start_clus = 6
     krnl_start_clus = efi_start_clus + efi_clus_cnt
-    next_free = krnl_start_clus + krnl_clus_cnt
+    pak_start_clus = krnl_start_clus + krnl_clus_cnt
+    next_free = pak_start_clus + pak_clus_cnt
     free_clusters = total_clusters - (next_free - 2)
 
     boot = bytearray(sector_size)
@@ -389,6 +436,7 @@ def write_fat32_esp(f, part_lba: int, part_sectors: int, bootx64_efi: Path, kern
 
     write_chain(efi_start_clus, efi_clus_cnt)
     write_chain(krnl_start_clus, krnl_clus_cnt)
+    write_chain(pak_start_clus, pak_clus_cnt)
 
     def make_ent(name11: bytes, attr: int, clus: int, size: int) -> bytes:
         e = bytearray(32)
@@ -418,6 +466,7 @@ def write_fat32_esp(f, part_lba: int, part_sectors: int, bootx64_efi: Path, kern
     cpos_dir[0:32] = make_ent(b".          ", 0x10, 5, 0)
     cpos_dir[32:64] = make_ent(b"..         ", 0x10, 3, 0)
     cpos_dir[64:96] = make_ent(b"CPOSKRNLBIN", 0x20, krnl_start_clus, len(krnl_bytes))
+    cpos_dir[96:128] = make_ent(b"BOOTDRV PAK", 0x20, pak_start_clus, len(pak_bytes))
 
     part_off = part_lba * sector_size
     f.seek(part_off + 0 * sector_size)
@@ -442,6 +491,7 @@ def write_fat32_esp(f, part_lba: int, part_sectors: int, bootx64_efi: Path, kern
     write_cluster(5, cpos_dir)
     write_cluster(efi_start_clus, efi_bytes)
     write_cluster(krnl_start_clus, krnl_bytes)
+    write_cluster(pak_start_clus, pak_bytes)
 
 
 def write_gpt(f, total_sectors: int) -> None:
@@ -711,6 +761,7 @@ def build_all(boot_mode: str = "bios") -> Path:
 
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     OBJ_DIR.mkdir(parents=True, exist_ok=True)
+    KDRV_BUILD.mkdir(parents=True, exist_ok=True)
     USER_BUILD.mkdir(parents=True, exist_ok=True)
 
     # 1. Bootloader (BIOS or UEFI)
@@ -785,7 +836,7 @@ def build_all(boot_mode: str = "bios") -> Path:
                 str(uefi_o),
             ])
 
-    # 2. Auto-discover kernel sources
+    # 2. Auto-discover core kernel sources
     kernel_cxxflags = [
         "--target=x86_64-unknown-none-elf",
         "-std=gnu++17",
@@ -836,6 +887,60 @@ def build_all(boot_mode: str = "bios") -> Path:
         ])
     if needs_rebuild(kernel_elf, kernel_bin):
         run([objcopy, "-O", "binary", str(kernel_elf), str(kernel_bin)])
+
+    # 2b. Build standalone Ring 0 kernel drivers (*.drv) and BOOTDRV.PAK
+    kdrv_cxxflags = [
+        "--target=x86_64-unknown-none-elf",
+        "-std=gnu++17",
+        "-ffreestanding",
+        "-fno-exceptions",
+        "-fno-rtti",
+        "-fno-threadsafe-statics",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-mno-red-zone",
+        "-mno-mmx",
+        "-mno-sse",
+        "-mno-sse2",
+        "-mno-avx",
+        "-mno-avx2",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        f"-I{ROOT}",
+        f"-I{KERNEL_DIR}",
+        f"-I{ROOT / 'common'}",
+        f"-I{KDRV_DIR / 'common'}",
+    ]
+
+    kdrv_rt_src = KDRV_DIR / "common" / "kdrv_rt.cpp"
+    kdrv_rt_obj = KDRV_BUILD / "kdrv_rt.o"
+    compile_cxx(clangxx, kdrv_cxxflags, kdrv_rt_src, kdrv_rt_obj)
+
+    kdrv_files: dict[str, Path] = {}
+    for mod_main in sorted(KDRV_DIR.glob("*/main.cpp")):
+        name = mod_main.parent.name
+        if name == "common":
+            continue
+        obj = KDRV_BUILD / f"{name}.o"
+        so = KDRV_BUILD / f"{name}.so"
+        drv = KDRV_BUILD / f"{name}.drv"
+        compile_cxx(clangxx, kdrv_cxxflags, mod_main, obj)
+        if needs_rebuild(obj, so, [kdrv_rt_obj]):
+            run([
+                lld, "-m", "elf_x86_64", "-shared", "-nostdlib",
+                "--no-undefined", "-Bsymbolic", "-e", "drv_entry",
+                "-z", "max-page-size=4096",
+                str(kdrv_rt_obj), str(obj), "-o", str(so),
+            ])
+        if needs_rebuild(so, drv):
+            flags = 1 if name in BOOT_START_KDRVS else 0
+            wrap_cpos_drv(name, so, drv, flags)
+            print(f"[KDRV] built {drv.name}")
+        kdrv_files[name] = drv
+
+    bootdrv_pak = BUILD_DIR / "BOOTDRV.PAK"
+    build_bootdrv_pack(kdrv_files, BOOT_START_KDRVS, bootdrv_pak)
 
     # 3. Build userspace runtime (crt0.o + libc.a) and package standalone SDK
     user_cxxflags = [
@@ -909,6 +1014,7 @@ def build_all(boot_mode: str = "bios") -> Path:
     # 4. Pack disk image (BIOS MBR+CPFS or UEFI GPT+ESP+CPFS)
     cpfs_files: dict[str, Path] = {
         "cpos/system/cposkrnl.bin": kernel_bin,
+        "cpos/system/bootdrv.pak": bootdrv_pak,
         "cpos/system/fonts/ui.ttf": ASSETS_DIR / "fonts/Inter-Regular.ttf",
         "cpos/system/fonts/terminal.ttf": ASSETS_DIR / "fonts/JetBrainsMono-Regular.ttf",
         "cpos/system/cursors/arrow.bmp": ASSETS_DIR / "cursors/arrow.bmp",
@@ -957,11 +1063,15 @@ def build_all(boot_mode: str = "bios") -> Path:
             f"(discovered: {sorted(app_elfs.keys())})"
         )
 
+    for name, drv_path in kdrv_files.items():
+        cpfs_files[f"cpos/system/drivers/{name}.drv"] = drv_path
+
     for name, elf_path in drv_elfs.items():
-        cpfs_files[f"cpos/system/drivers/{name}.elf"] = elf_path
+        cpfs_files[f"cpos/drivers/{name}.elf"] = elf_path
 
     cpfs_dirs = [
         "cpos/system/drivers",
+        "cpos/drivers",
         "cpos/system/fonts",
         "cpos/system/cursors",
         "cpos/wallpapers",
@@ -977,7 +1087,7 @@ def build_all(boot_mode: str = "bios") -> Path:
         with open(img_path, "wb+") as f:
             f.truncate(disk_bytes)
             write_gpt(f, UEFI_DISK_SECTORS)
-            write_fat32_esp(f, UEFI_ESP_START_LBA, UEFI_ESP_SECTORS, bootx64_efi, kernel_bin)
+            write_fat32_esp(f, UEFI_ESP_START_LBA, UEFI_ESP_SECTORS, bootx64_efi, kernel_bin, bootdrv_pak)
             write_cpfs_volume(
                 f,
                 start_lba=UEFI_CPFS_START_LBA,

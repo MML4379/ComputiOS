@@ -5,8 +5,8 @@
 namespace {
     constexpr uint64_t P4_PHYS = 0x00030000ULL;
     constexpr uint64_t P3_PHYS = 0x00031000ULL;
-    constexpr uint64_t P2_PHYS = 0x00032000ULL; // 4 x 4 KiB (0x32000..0x35FFF) -> 4 GiB
-    constexpr uint64_t P3_HI_PHYS = 0x00036000ULL; // Extra PDPT/PD if BOOTX64.EFI >= 4 GiB
+    constexpr uint64_t P2_PHYS = 0x00032000ULL;
+    constexpr uint64_t P3_HI_PHYS = 0x00036000ULL;
     constexpr uint64_t P2_HI_PHYS = 0x00037000ULL;
     constexpr uint64_t GDT_PHYS = 0x00038000ULL;
     constexpr uint64_t FB_INFO_PHYS = 0x0008F000ULL;
@@ -65,10 +65,10 @@ namespace {
 
     uint32_t rank_resolution(uint32_t w, uint32_t h) {
         if (w == 1920 && h == 1080) return 5;
-        if (w == 1600 && h == 900)  return 4;
-        if (w == 1440 && h == 900)  return 3;
-        if (w == 1280 && h == 720)  return 2;
-        if (w == 1024 && h == 768)  return 1;
+        if (w == 1600 && h == 900) return 4;
+        if (w == 1440 && h == 900) return 3;
+        if (w == 1280 && h == 720) return 2;
+        if (w == 1024 && h == 768) return 1;
         return 0;
     }
 
@@ -86,7 +86,7 @@ namespace {
             uint64_t info_sz = 0;
             EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* info = nullptr;
             if (gop->QueryMode(gop, m, &info_sz, &info) != EFI_SUCCESS || !info) continue;
-            if (info->PixelFormat != 0 && info->PixelFormat != 1) continue; // RGBX or BGRX only
+            if (info->PixelFormat != 0 && info->PixelFormat != 1) continue;
 
             uint32_t r = rank_resolution(info->HorizontalResolution, info->VerticalResolution);
             if (r > best_rank) {
@@ -101,12 +101,11 @@ namespace {
 
         const auto* info = gop->Mode->Info;
         bi->phys_base = gop->Mode->FrameBufferBase;
-        bi->width     = info->HorizontalResolution;
-        bi->height    = info->VerticalResolution;
-        bi->pitch     = info->PixelsPerScanLine * 4u;
-        bi->bpp       = 32u;
-        // UEFI GOP: PixelFormat 0 = RGBX, 1 = BGRX
-        bi->format    = (info->PixelFormat == 0) ? boot::FB_FMT_RGBX : boot::FB_FMT_BGRX;
+        bi->width = info->HorizontalResolution;
+        bi->height = info->VerticalResolution;
+        bi->pitch = info->PixelsPerScanLine * 4u;
+        bi->bpp = 32u;
+        bi->format = (info->PixelFormat == 0) ? boot::FB_FMT_RGBX : boot::FB_FMT_BGRX;
         return bi->phys_base != 0;
     }
 
@@ -124,8 +123,8 @@ namespace {
         return rsdp_v1;
     }
 
-    bool load_kernel_file(EFI_HANDLE image, EFI_SYSTEM_TABLE* st,
-                          uint8_t** out_buf, uint64_t* out_size) {
+    bool load_esp_file(EFI_HANDLE image, EFI_SYSTEM_TABLE* st, const char16_t* path,
+                       uint64_t max_size, bool below_4g, uint8_t** out_buf, uint64_t* out_size) {
         EFI_LOADED_IMAGE_PROTOCOL* li = nullptr;
         if (st->BootServices->HandleProtocol(image, &EFI_LOADED_IMAGE_PROTOCOL_GUID,
                                              reinterpret_cast<void**>(&li)) != EFI_SUCCESS || !li) {
@@ -141,29 +140,29 @@ namespace {
         EFI_FILE_PROTOCOL* root = nullptr;
         if (fs->OpenVolume(fs, &root) != EFI_SUCCESS || !root) return false;
 
-        EFI_FILE_PROTOCOL* kf = nullptr;
-        static const char16_t KPATH[] = u"\\EFI\\CPOS\\CPOSKRNL.BIN";
-        EFI_STATUS rc = root->Open(root, &kf, reinterpret_cast<const uint16_t*>(KPATH), EFI_FILE_MODE_READ, 0);
+        EFI_FILE_PROTOCOL* f = nullptr;
+        EFI_STATUS rc = root->Open(root, &f, reinterpret_cast<const uint16_t*>(path), EFI_FILE_MODE_READ, 0);
         root->Close(root);
-        if (rc != EFI_SUCCESS || !kf) return false;
+        if (rc != EFI_SUCCESS || !f) return false;
 
         uint8_t info_buf[256];
         uint64_t info_sz = sizeof(info_buf);
-        if (kf->GetInfo(kf, &EFI_FILE_INFO_GUID, &info_sz, info_buf) != EFI_SUCCESS) {
-            kf->Close(kf);
+        if (f->GetInfo(f, &EFI_FILE_INFO_GUID, &info_sz, info_buf) != EFI_SUCCESS) {
+            f->Close(f);
             return false;
         }
         const auto* fi = reinterpret_cast<const EFI_FILE_INFO*>(info_buf);
         uint64_t fsize = fi->FileSize;
-        if (fsize == 0 || fsize > 16ULL * 1024ULL * 1024ULL) {
-            kf->Close(kf);
+        if (fsize == 0 || fsize > max_size) {
+            f->Close(f);
             return false;
         }
 
         uint64_t pages = (fsize + 4095ULL) / 4096ULL;
-        uint64_t phys = 0;
-        if (st->BootServices->AllocatePages(0 /* AllocateAnyPages */, EFI_LOADER_DATA, pages, &phys) != EFI_SUCCESS) {
-            kf->Close(kf);
+        uint64_t phys = below_4g ? 0xFFFFFFFFULL : 0ULL;
+        uint32_t alloc_type = below_4g ? 1u /* AllocateMaxAddress */ : 0u /* AllocateAnyPages */;
+        if (st->BootServices->AllocatePages(alloc_type, EFI_LOADER_DATA, pages, &phys) != EFI_SUCCESS) {
+            f->Close(f);
             return false;
         }
 
@@ -171,13 +170,13 @@ namespace {
         uint64_t got = 0;
         while (got < fsize) {
             uint64_t chunk = fsize - got;
-            if (kf->Read(kf, &chunk, buf + got) != EFI_SUCCESS || chunk == 0) {
-                kf->Close(kf);
+            if (f->Read(f, &chunk, buf + got) != EFI_SUCCESS || chunk == 0) {
+                f->Close(f);
                 return false;
             }
             got += chunk;
         }
-        kf->Close(kf);
+        f->Close(f);
 
         *out_buf = buf;
         *out_size = fsize;
@@ -191,13 +190,13 @@ namespace {
             case EFI_BOOT_SERVICES_DATA:
             case EFI_LOADER_CODE:
             case EFI_LOADER_DATA:
-                return 1; // Usable RAM
+                return 1;
             case EFI_ACPI_RECLAIM_MEMORY:
-                return 3; // ACPI Reclaimable
+                return 3;
             case EFI_ACPI_MEMORY_NVS:
-                return 4; // ACPI NVS
+                return 4;
             default:
-                return 2; // Reserved
+                return 2;
         }
     }
 
@@ -210,7 +209,7 @@ namespace {
         for (uint64_t off = 0; off + desc_size <= map_size; off += desc_size) {
             const auto* d = reinterpret_cast<const EFI_MEMORY_DESCRIPTOR*>(map_buf + off);
             uint64_t base = d->PhysicalStart;
-            uint64_t len  = d->NumberOfPages * 4096ULL;
+            uint64_t len = d->NumberOfPages * 4096ULL;
             if (len == 0) continue;
             uint32_t type = uefi_type_to_e820(d->Type);
 
@@ -235,7 +234,6 @@ namespace {
         zero_bytes(p3, 4096);
         zero_bytes(reinterpret_cast<void*>(P2_PHYS), 4 * 4096);
 
-        // Identity-map first 4 GiB with 2 MiB pages
         p4[0] = P3_PHYS | 0x03ULL;
         for (uint64_t g = 0; g < 4; g++) {
             uint64_t p2_addr = P2_PHYS + g * 4096ULL;
@@ -247,7 +245,6 @@ namespace {
             }
         }
 
-        // If UEFI loaded BOOTX64.EFI above 4 GiB, keep the 2 MiB page of self_rip mapped across cr3 load
         if (self_rip >= 0x100000000ULL) {
             uint64_t i4 = (self_rip >> 39) & 0x1FFULL;
             uint64_t i3 = (self_rip >> 30) & 0x1FFULL;
@@ -266,14 +263,14 @@ namespace {
 
     void setup_gdt() {
         auto* gdt = reinterpret_cast<uint64_t*>(GDT_PHYS);
-        gdt[0] = 0x0000000000000000ULL; // 0x00: null
-        gdt[1] = 0x00CF9A000000FFFFULL; // 0x08: 32-bit code
-        gdt[2] = 0x00CF92000000FFFFULL; // 0x10: 64-bit data
-        gdt[3] = 0x00209A0000000000ULL; // 0x18: 64-bit code
+        gdt[0] = 0x0000000000000000ULL;
+        gdt[1] = 0x00CF9A000000FFFFULL;
+        gdt[2] = 0x00CF92000000FFFFULL;
+        gdt[3] = 0x00209A0000000000ULL;
 
         auto* desc = reinterpret_cast<GdtDesc*>(GDT_PHYS + 64ULL);
         desc->limit = 4 * 8 - 1;
-        desc->base  = GDT_PHYS;
+        desc->base = GDT_PHYS;
     }
 }
 
@@ -295,10 +292,14 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* 
     con_puts(SystemTable, "Starting ComputiOS (UEFI)...\n");
 
     boot::BootInfo bi{};
-    bi.magic          = boot::BOOT_INFO_MAGIC;
-    bi.flags          = boot::BOOT_FLAG_UEFI;
+    bi.magic = boot::BOOT_INFO_MAGIC;
+    bi.flags = boot::BOOT_FLAG_UEFI;
     bi.acpi_rsdp_phys = find_acpi_rsdp(SystemTable);
     bi.cpfs_start_lba = boot::CPFS_UEFI_START_LBA;
+    bi.bootdrv_phys = 0;
+    bi.bootdrv_size = 0;
+    bi.ramdisk_phys = 0;
+    bi.ramdisk_size = 0;
 
     if (!setup_gop(SystemTable, &bi)) {
         halt_error(SystemTable, "Failed to initialize UEFI Graphics Output Protocol.");
@@ -306,11 +307,19 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* 
 
     uint8_t* krnl_stage = nullptr;
     uint64_t krnl_size = 0;
-    if (!load_kernel_file(ImageHandle, SystemTable, &krnl_stage, &krnl_size)) {
+    static const char16_t KPATH[] = u"\\EFI\\CPOS\\CPOSKRNL.BIN";
+    if (!load_esp_file(ImageHandle, SystemTable, KPATH, 16ULL * 1024ULL * 1024ULL, false, &krnl_stage, &krnl_size)) {
         halt_error(SystemTable, "Failed to load \\EFI\\CPOS\\CPOSKRNL.BIN.");
     }
 
-    // Retrieve UEFI memory map & exit Boot Services (standard 2-step + retry loop)
+    uint8_t* pak_stage = nullptr;
+    uint64_t pak_size = 0;
+    static const char16_t PPATH[] = u"\\EFI\\CPOS\\BOOTDRV.PAK";
+    if (load_esp_file(ImageHandle, SystemTable, PPATH, 8ULL * 1024ULL * 1024ULL, true, &pak_stage, &pak_size)) {
+        bi.bootdrv_phys = reinterpret_cast<uint64_t>(pak_stage);
+        bi.bootdrv_size = pak_size;
+    }
+
     uint64_t map_cap = 32768;
     uint8_t* map_buf = nullptr;
     if (SystemTable->BootServices->AllocatePool(EFI_LOADER_DATA, map_cap,
@@ -339,7 +348,6 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* 
         if (attempt == 7) halt_error(SystemTable, "ExitBootServices failed.");
     }
 
-    // Boot services are now gone; we own physical memory.
     asm volatile("cli");
 
     write_e820_table(map_buf, map_size, desc_size);

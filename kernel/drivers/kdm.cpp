@@ -10,6 +10,7 @@
 #include <mm/heap.hpp>
 #include <libk/memory.hpp>
 #include <proc/elf.hpp>
+#include <drivers/kdrv_loader.hpp>
 
 namespace kdm {
     static constexpr size_t KDM_MAX_DEVICES = 256;
@@ -126,6 +127,14 @@ namespace kdm {
             if (len < 4) return false;
             return name[len - 4] == '.' && name[len - 3] == 'e' &&
                    name[len - 2] == 'l' && name[len - 1] == 'f';
+        }
+
+        bool ends_with_drv(const char* name) {
+            size_t len = 0;
+            while (name[len]) ++len;
+            if (len < 4) return false;
+            return name[len - 4] == '.' && name[len - 3] == 'd' &&
+                   name[len - 2] == 'r' && name[len - 1] == 'v';
         }
 
         bool extract_udm_meta(const uint8_t* bytes, size_t size, CposUdmHeader* out) {
@@ -520,6 +529,58 @@ namespace kdm {
 
         kfree(dir_entries);
         kfree(catalog);
+    }
+
+    void kdm_load_kernel_drivers(const char* dir_path) {
+        if (!dir_path) return;
+
+        constexpr size_t MAX_KDRV_SCAN = 32;
+        auto* dir_entries = static_cast<vfs::DirEntry*>(kmalloc(MAX_KDRV_SCAN * sizeof(vfs::DirEntry)));
+        if (!dir_entries) return;
+
+        size_t dir_count = 0;
+        if (!vfs::list_dir(dir_path, dir_entries, MAX_KDRV_SCAN, &dir_count)) {
+            kprintf("KDM: could not list kernel drivers in '%s'\n", dir_path);
+            kfree(dir_entries);
+            return;
+        }
+
+        bool loaded_any = false;
+        for (size_t i = 0; i < dir_count; ++i) {
+            if (dir_entries[i].type != vfs::TYPE_FILE) continue;
+            if (!ends_with_drv(dir_entries[i].name)) continue;
+
+            char path[256];
+            size_t p = 0;
+            for (size_t k = 0; dir_path[k] && p + 2 < sizeof(path); ++k) {
+                path[p++] = dir_path[k];
+            }
+            if (p > 0 && path[p - 1] != '/') path[p++] = '/';
+            for (size_t k = 0; dir_entries[i].name[k] && p + 1 < sizeof(path); ++k) {
+                path[p++] = dir_entries[i].name[k];
+            }
+            path[p] = '\0';
+
+            vfs::FileInfo info{};
+            if (!vfs::stat(path, &info) || info.size == 0) continue;
+
+            auto* buf = static_cast<uint8_t*>(kmalloc(info.size));
+            if (!buf) continue;
+
+            size_t got = 0;
+            bool ok = vfs::read_file(path, buf, info.size, &got);
+            if (ok && got == info.size) {
+                if (kdrv::load_image(buf, got, dir_entries[i].name)) {
+                    loaded_any = true;
+                }
+            }
+            kfree(buf);
+        }
+
+        kfree(dir_entries);
+        if (loaded_any) {
+            kdm_bind_all();
+        }
     }
 
     void kdm_on_udm_exit(uint32_t pid) {

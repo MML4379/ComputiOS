@@ -142,7 +142,8 @@ namespace kdm {
     int32_t kdm_score_rule(const MatchRule& rule, const Device& dev);
     int32_t kdm_score_driver(const Driver& drv, const Device& dev);
     void kdm_bind_all();
-    void kdm_bind_udm_drivers(const char* dir_path = "1:/cpos/system/drivers");
+    void kdm_load_kernel_drivers(const char* dir_path = "1:/cpos/system/drivers");
+    void kdm_bind_udm_drivers(const char* dir_path = "1:/cpos/drivers");
     void kdm_on_udm_exit(uint32_t pid);
 
     // Dev nodes (published by drivers -> automatically registered into obmgr \Devices)

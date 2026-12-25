@@ -42,7 +42,12 @@ static E820Entry* get_e820_entries(uint32_t& count) {
     return (E820Entry*)0x00090010;
 }
 
-static uint64_t find_bitmap_phys(const E820Entry* entries, uint32_t count, uint64_t bytes, uint64_t max_addr) {
+static bool ranges_overlap(uint64_t a0, uint64_t a1, uint64_t b0, uint64_t b1) {
+    return (b1 > b0) && (a0 < b1) && (b0 < a1);
+}
+
+static uint64_t find_bitmap_phys(const E820Entry* entries, uint32_t count, uint64_t bytes, uint64_t max_addr,
+                                 uint64_t r1_start, uint64_t r1_end, uint64_t r2_start, uint64_t r2_end) {
     for (uint32_t i = 0; i < count; ++i) {
         const E820Entry& e = entries[i];
         if (e.type != 1 || e.length == 0) continue;
@@ -51,15 +56,40 @@ static uint64_t find_bitmap_phys(const E820Entry* entries, uint32_t count, uint6
         uint64_t end = (e.base + e.length) & ~(FRAME_SIZE - 1);
         if (start < PMM_MANAGED_BASE) start = PMM_MANAGED_BASE;
         if (end > max_addr) end = max_addr;
-        if (end > start && (end - start) >= bytes) {
+
+        while (start + bytes <= end) {
+            uint64_t cand_end = start + bytes;
+            if (ranges_overlap(start, cand_end, r1_start, r1_end)) {
+                start = (r1_end + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1);
+                continue;
+            }
+            if (ranges_overlap(start, cand_end, r2_start, r2_end)) {
+                start = (r2_end + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1);
+                continue;
+            }
             return start;
         }
     }
     return 0;
 }
 
+static void mark_range_used_unlocked(uint64_t rs, uint64_t re) {
+    if (!pmm_bitmap || re <= rs || re <= PMM_MANAGED_BASE) return;
+    if (rs < PMM_MANAGED_BASE) rs = PMM_MANAGED_BASE;
+    uint64_t f0 = (rs - PMM_MANAGED_BASE) / FRAME_SIZE;
+    uint64_t f1 = (re - PMM_MANAGED_BASE) / FRAME_SIZE;
+    if (f0 >= pmm_frames) return;
+    if (f1 > pmm_frames) f1 = pmm_frames;
+    for (uint64_t f = f0; f < f1; ++f) {
+        if (!bitmap_test(f)) {
+            bitmap_set(f);
+            if (pmm_free > 0) --pmm_free;
+        }
+    }
+}
+
 namespace pmm {
-    void init() {
+    void init(uint64_t rsv1_phys, uint64_t rsv1_size, uint64_t rsv2_phys, uint64_t rsv2_size) {
         ScopedIrqLock guard(g_pmm_lock);
 
         pmm_bitmap = nullptr;
@@ -68,6 +98,11 @@ namespace pmm {
         pmm_free = 0;
         pmm_total_mem = 0;
         pmm_next_hint = 0;
+
+        uint64_t r1_s = rsv1_size ? (rsv1_phys & ~(FRAME_SIZE - 1)) : 0;
+        uint64_t r1_e = rsv1_size ? ((rsv1_phys + rsv1_size + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1)) : 0;
+        uint64_t r2_s = rsv2_size ? (rsv2_phys & ~(FRAME_SIZE - 1)) : 0;
+        uint64_t r2_e = rsv2_size ? ((rsv2_phys + rsv2_size + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1)) : 0;
 
         uint32_t e820_count = 0;
         E820Entry* e820_entries = get_e820_entries(e820_count);
@@ -107,10 +142,15 @@ namespace pmm {
         uint64_t bitmap_frames = (bitmap_bytes + FRAME_SIZE - 1) / FRAME_SIZE;
         uint64_t bitmap_alloc_bytes = bitmap_frames * FRAME_SIZE;
 
-        // Place bitmap below 32 MiB first (BIOS early map), else anywhere below 4 GiB
-        uint64_t bitmap_phys = find_bitmap_phys(e820_entries, e820_count, bitmap_alloc_bytes, 32ull * 1024 * 1024);
+        uint64_t bitmap_phys = find_bitmap_phys(
+            e820_entries, e820_count, bitmap_alloc_bytes, 32ull * 1024 * 1024,
+            r1_s, r1_e, r2_s, r2_e
+        );
         if (!bitmap_phys) {
-            bitmap_phys = find_bitmap_phys(e820_entries, e820_count, bitmap_alloc_bytes, 4ull * 1024 * 1024 * 1024);
+            bitmap_phys = find_bitmap_phys(
+                e820_entries, e820_count, bitmap_alloc_bytes, 4ull * 1024 * 1024 * 1024,
+                r1_s, r1_e, r2_s, r2_e
+            );
         }
         if (!bitmap_phys) {
             kprintf("CPOS_PMM: ERROR! Could not place PMM bitmap!\n");
@@ -148,20 +188,22 @@ namespace pmm {
             }
         }
 
-        // Reserve the frames holding the bitmap itself
-        uint64_t bmp_first = phys_to_frame(bitmap_phys);
-        for (uint64_t i = 0; i < bitmap_frames; ++i) {
-            uint64_t f = bmp_first + i;
-            if (f < pmm_frames && !bitmap_test(f)) {
-                bitmap_set(f);
-                --pmm_free;
-            }
-        }
+        mark_range_used_unlocked(bitmap_phys, bitmap_phys + bitmap_alloc_bytes);
+        mark_range_used_unlocked(r1_s, r1_e);
+        mark_range_used_unlocked(r2_s, r2_e);
 
         pmm_total_mem = pmm_usable_frames * FRAME_SIZE;
         kprintf("CPOS_PMM: usable frames=%u free=%u (~%u MiB) bitmap=%x\n",
                 (uint32_t)pmm_usable_frames, (uint32_t)pmm_free,
                 (uint32_t)((pmm_free * FRAME_SIZE) / (1024 * 1024)), bitmap_phys);
+    }
+
+    void reserve_range(uint64_t phys, uint64_t size) {
+        if (!pmm_bitmap || size == 0) return;
+        ScopedIrqLock guard(g_pmm_lock);
+        uint64_t start = phys & ~(FRAME_SIZE - 1);
+        uint64_t end = (phys + size + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1);
+        mark_range_used_unlocked(start, end);
     }
 
     uint64_t alloc_frame() {
@@ -202,25 +244,6 @@ namespace pmm {
             ++pmm_free;
             if (f < pmm_next_hint) {
                 pmm_next_hint = f;
-            }
-        }
-    }
-
-    void reserve_range(uint64_t phys, uint64_t size) {
-        if (!pmm_bitmap || size == 0) return;
-        ScopedIrqLock guard(g_pmm_lock);
-        uint64_t start = phys & ~(FRAME_SIZE - 1);
-        uint64_t end = (phys + size + FRAME_SIZE - 1) & ~(FRAME_SIZE - 1);
-        if (end <= PMM_MANAGED_BASE) return;
-        if (start < PMM_MANAGED_BASE) start = PMM_MANAGED_BASE;
-        uint64_t first = (start - PMM_MANAGED_BASE) / FRAME_SIZE;
-        uint64_t last = (end - PMM_MANAGED_BASE) / FRAME_SIZE;
-        if (first >= pmm_frames) return;
-        if (last > pmm_frames) last = pmm_frames;
-        for (uint64_t f = first; f < last; ++f) {
-            if (!bitmap_test(f)) {
-                bitmap_set(f);
-                if (pmm_free > 0) --pmm_free;
             }
         }
     }

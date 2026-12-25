@@ -12,6 +12,9 @@ import uuid
 import zlib
 from pathlib import Path
 
+VERSION = "0.5.0"
+ISO_CPFS_MB = 24
+
 ROOT = Path(__file__).resolve().parent
 BUILD_DIR = ROOT / "build"
 OBJ_DIR = BUILD_DIR / "obj"
@@ -113,14 +116,11 @@ def parse_depfile(dep_path: Path) -> list[Path] | None:
     if not dep_path.exists():
         return None
     text = dep_path.read_text(encoding="utf-8", errors="replace")
-    # Join Makefile line continuations ("\" + newline)
     text = re.sub(r"\\\r?\n", " ", text)
-    # Strip the target prefix up to the first ":" followed by whitespace (ignores "D:\")
     match = re.search(r":(?:\s|$)", text)
     if not match:
         return None
     deps_str = text[match.end():]
-    # Split on unescaped whitespace while keeping "\ " inside paths
     tokens = re.findall(r"(?:\\.|[^\s])+", deps_str)
     return [
         Path(tok.replace("\\ ", " ").replace("\\#", "#").replace("$$", "$"))
@@ -286,6 +286,11 @@ def write_cpfs_volume(
         if len(file_bytes) > 0:
             start_blk = next_data_block
             blocks_used = math.ceil(len(file_bytes) / BLOCK_SIZE)
+            if start_blk + blocks_used > total_blocks:
+                raise RuntimeError(
+                    f"CPFS volume overflow writing '{dest_path}' "
+                    f"(needed block {start_blk + blocks_used}, total_blocks={total_blocks})"
+                )
 
             f.seek(vol_byte_offset + start_blk * BLOCK_SIZE)
             f.write(file_bytes)
@@ -305,6 +310,8 @@ def write_cpfs_volume(
         if d["entries"]:
             start_blk = next_data_block
             blocks_used = math.ceil(len(d["entries"]) / 16.0)
+            if start_blk + blocks_used > total_blocks:
+                raise RuntimeError("CPFS volume overflow writing directory entries")
             size_bytes = blocks_used * BLOCK_SIZE
             dir_buf = bytearray(size_bytes)
 
@@ -363,27 +370,43 @@ def write_fat32_esp(
     bootx64_efi: Path,
     kernel_bin: Path,
     bootdrv_pak: Path,
-) -> None:
+    cpfs_img: Path | None = None,
+) -> int:
     sector_size = 512
     spc = 1
     reserved = 32
     num_fats = 2
     fat_size = math.ceil((part_sectors - reserved + 2) / 130.0)
-    data_start = reserved + num_fats * fat_size
-    total_clusters = (part_sectors - data_start) // spc
 
     efi_bytes = bootx64_efi.read_bytes()
     krnl_bytes = kernel_bin.read_bytes()
     pak_bytes = bootdrv_pak.read_bytes()
+    cpfs_bytes = cpfs_img.read_bytes() if cpfs_img is not None else b""
+
     efi_clus_cnt = max(1, math.ceil(len(efi_bytes) / sector_size))
     krnl_clus_cnt = max(1, math.ceil(len(krnl_bytes) / sector_size))
     pak_clus_cnt = max(1, math.ceil(len(pak_bytes) / sector_size))
+    cpfs_clus_cnt = math.ceil(len(cpfs_bytes) / sector_size) if cpfs_bytes else 0
 
-    # Clusters: 2=root, 3=/EFI, 4=/EFI/BOOT, 5=/EFI/CPOS, 6..=BOOTX64.EFI, CPOSKRNL.BIN, BOOTDRV.PAK
     efi_start_clus = 6
     krnl_start_clus = efi_start_clus + efi_clus_cnt
     pak_start_clus = krnl_start_clus + krnl_clus_cnt
-    next_free = pak_start_clus + pak_clus_cnt
+    cpfs_start_clus = pak_start_clus + pak_clus_cnt
+    next_free = cpfs_start_clus + cpfs_clus_cnt
+
+    # Align embedded CPFS.IMG to a 4096-byte (8-sector) boundary for direct ISO BIOS reads
+    if cpfs_clus_cnt > 0:
+        cpfs_rel_sec = reserved + num_fats * fat_size + (cpfs_start_clus - 2) * spc
+        rem = cpfs_rel_sec % 8
+        if rem != 0:
+            reserved += (8 - rem)
+
+    data_start = reserved + num_fats * fat_size
+    total_clusters = (part_sectors - data_start) // spc
+    if total_clusters < 65525:
+        raise RuntimeError(f"ESP too small for FAT32 ({total_clusters} clusters < 65525)")
+    if next_free - 2 > total_clusters:
+        raise RuntimeError("ESP overflow packing boot files")
     free_clusters = total_clusters - (next_free - 2)
 
     boot = bytearray(sector_size)
@@ -407,7 +430,7 @@ def write_fat32_esp(
         part_sectors,
     )
     struct.pack_into("<IHHIHH", boot, 36, fat_size, 0, 0, 2, 1, 6)
-    struct.pack_into("<BBBI11s8s", boot, 64, 0x80, 0, 0x29, 0x20261222, b"CPOS_ESP   ", b"FAT32   ")
+    struct.pack_into("<BBBI11s8s", boot, 64, 0x80, 0, 0x29, 0x20261224, b"CPOS_ESP   ", b"FAT32   ")
     boot[510:512] = b"\x55\xAA"
 
     fsinfo = bytearray(sector_size)
@@ -437,6 +460,8 @@ def write_fat32_esp(
     write_chain(efi_start_clus, efi_clus_cnt)
     write_chain(krnl_start_clus, krnl_clus_cnt)
     write_chain(pak_start_clus, pak_clus_cnt)
+    if cpfs_clus_cnt > 0:
+        write_chain(cpfs_start_clus, cpfs_clus_cnt)
 
     def make_ent(name11: bytes, attr: int, clus: int, size: int) -> bytes:
         e = bytearray(32)
@@ -467,6 +492,8 @@ def write_fat32_esp(
     cpos_dir[32:64] = make_ent(b"..         ", 0x10, 3, 0)
     cpos_dir[64:96] = make_ent(b"CPOSKRNLBIN", 0x20, krnl_start_clus, len(krnl_bytes))
     cpos_dir[96:128] = make_ent(b"BOOTDRV PAK", 0x20, pak_start_clus, len(pak_bytes))
+    if cpfs_clus_cnt > 0:
+        cpos_dir[128:160] = make_ent(b"CPFS    IMG", 0x20, cpfs_start_clus, len(cpfs_bytes))
 
     part_off = part_lba * sector_size
     f.seek(part_off + 0 * sector_size)
@@ -492,10 +519,13 @@ def write_fat32_esp(
     write_cluster(efi_start_clus, efi_bytes)
     write_cluster(krnl_start_clus, krnl_bytes)
     write_cluster(pak_start_clus, pak_bytes)
+    if cpfs_clus_cnt > 0:
+        write_cluster(cpfs_start_clus, cpfs_bytes)
+        return (data_start + (cpfs_start_clus - 2) * spc) * sector_size
+    return 0
 
 
 def write_gpt(f, total_sectors: int) -> None:
-    # Protective MBR at LBA 0
     mbr = bytearray(512)
     struct.pack_into(
         "<BBBBBBBBII",
@@ -565,6 +595,196 @@ def write_gpt(f, total_sectors: int) -> None:
     f.write(entries)
     f.seek((total_sectors - 1) * 512)
     f.write(make_hdr(total_sectors - 1, 1, total_sectors - 33))
+
+
+def patch_stage2_cfg(stage2_bytes: bytes, cpfs_start_lba: int, cpfs_sectors: int) -> bytes:
+    buf = bytearray(stage2_bytes)
+    idx = buf.find(b"CCFG")
+    if idx < 0:
+        raise RuntimeError("Could not find CCFG header inside stage2.bin")
+    struct.pack_into("<QQ", buf, idx + 4, cpfs_start_lba, cpfs_sectors)
+    return bytes(buf)
+
+
+def build_hybrid_iso(
+    iso_path: Path,
+    stage1_bin: Path,
+    stage1_cd_bin: Path,
+    stage2_bin: Path,
+    bootx64_efi: Path,
+    kernel_bin: Path,
+    bootdrv_pak: Path,
+    cpfs_dirs: list[str],
+    cpfs_files: dict[str, Path],
+) -> None:
+    ISO_SEC = 2048
+    CDBOOT_LBA = 23
+    STAGE2_LBA = 24
+    ESP_ISO_LBA = 40 # 4 KiB aligned (40 * 2048 = 81920)
+
+    # 1. Build standalone live CPFS.IMG
+    cpfs_img = BUILD_DIR / "CPFS.IMG"
+    cpfs_bytes_total = ISO_CPFS_MB * 1024 * 1024
+    cpfs_blocks = cpfs_bytes_total // BLOCK_SIZE
+    with open(cpfs_img, "wb+") as f:
+        f.truncate(cpfs_bytes_total)
+        write_cpfs_volume(f, 0, cpfs_blocks, cpfs_dirs, cpfs_files)
+
+    # 2. Build FAT32 ESP image containing BOOTX64.EFI, CPOSKRNL.BIN, BOOTDRV.PAK, and CPFS.IMG
+    esp_img = BUILD_DIR / "efiboot.img"
+    esp_mb = max(36, ISO_CPFS_MB + 12)
+    esp_sectors_512 = (esp_mb * 1024 * 1024) // 512
+    esp_bytes_total = esp_sectors_512 * 512
+    esp_iso_sectors = esp_bytes_total // ISO_SEC
+    esp_lba_512 = ESP_ISO_LBA * 4
+
+    with open(esp_img, "wb+") as f:
+        f.truncate(esp_bytes_total)
+        cpfs_in_esp_off = write_fat32_esp(f, 0, esp_sectors_512, bootx64_efi, kernel_bin, bootdrv_pak, cpfs_img)
+
+    cpfs_iso_lba_512 = esp_lba_512 + (cpfs_in_esp_off // 512)
+    cpfs_sectors_512 = cpfs_bytes_total // 512
+
+    stage2_raw = patch_stage2_cfg(stage2_bin.read_bytes(), cpfs_iso_lba_512, cpfs_sectors_512)
+    if len(stage2_raw) > 60 * 512:
+        raise RuntimeError(f"stage2.bin too large for ISO System Area ({len(stage2_raw)} bytes > 30720)")
+
+    # 3. Build ISO-9660 + El Torito (BIOS + UEFI) + Hybrid MBR structures
+    total_iso_sectors = ESP_ISO_LBA + esp_iso_sectors
+
+    def both16(v: int) -> bytes:
+        return struct.pack("<H", v) + struct.pack(">H", v)
+
+    def both32(v: int) -> bytes:
+        return struct.pack("<I", v) + struct.pack(">I", v)
+
+    def dir_rec(ident: bytes, lba: int, length: int, flags: int) -> bytes:
+        rec_len = 33 + len(ident)
+        if rec_len % 2 != 0:
+            rec_len += 1
+        rec = bytearray(rec_len)
+        rec[0] = rec_len
+        rec[2:10] = both32(lba)
+        rec[10:18] = both32(length)
+        rec[18:25] = bytes([126, 12, 24, 0, 0, 0, 0])
+        rec[25] = flags
+        rec[28:32] = both16(1)
+        rec[32] = len(ident)
+        rec[33 : 33 + len(ident)] = ident
+        return bytes(rec)
+
+    root_rec = dir_rec(b"\x00", 21, ISO_SEC, 0x02)
+    root_dir = bytearray(ISO_SEC)
+    pos = 0
+    for rec in [
+        dir_rec(b"\x00", 21, ISO_SEC, 0x02),
+        dir_rec(b"\x01", 21, ISO_SEC, 0x02),
+        dir_rec(b"EFIBOOT.IMG;1", ESP_ISO_LBA, esp_bytes_total, 0x00),
+    ]:
+        root_dir[pos : pos + len(rec)] = rec
+        pos += len(rec)
+
+    l_path = bytearray(ISO_SEC)
+    struct.pack_into("<BBIH", l_path, 0, 1, 0, 21, 1)
+    m_path = bytearray(ISO_SEC)
+    struct.pack_into(">BBIH", m_path, 0, 1, 0, 21, 1)
+
+    pvd = bytearray(ISO_SEC)
+    pvd[0] = 1
+    pvd[1:6] = b"CD001"
+    pvd[6] = 1
+    pvd[8:40] = b"COMPUTIOS".ljust(32, b" ")
+    pvd[40:72] = b"COMPUTIOS".ljust(32, b" ")
+    pvd[80:88] = both32(total_iso_sectors)
+    pvd[120:124] = both16(1)
+    pvd[124:128] = both16(1)
+    pvd[128:132] = both16(ISO_SEC)
+    pvd[132:140] = both32(10)
+    struct.pack_into("<I", pvd, 140, 19)
+    struct.pack_into(">I", pvd, 148, 20)
+    pvd[156:190] = root_rec
+    pvd[190:813] = b" " * (813 - 190)
+    pvd[574:702] = b"COMPUTIOS BUILD SYSTEM".ljust(128, b" ")
+    ts = b"2026122400000000\x00"
+    pvd[813:830] = ts
+    pvd[830:847] = ts
+    pvd[847:864] = b"0000000000000000\x00"
+    pvd[864:881] = b"0000000000000000\x00"
+    pvd[881] = 1
+
+    brvd = bytearray(ISO_SEC)
+    brvd[0] = 0
+    brvd[1:6] = b"CD001"
+    brvd[6] = 1
+    brvd[7:30] = b"EL TORITO SPECIFICATION"
+    struct.pack_into("<I", brvd, 71, 22)
+
+    term = bytearray(ISO_SEC)
+    term[0] = 0xFF
+    term[1:6] = b"CD001"
+    term[6] = 1
+
+    # El Torito Boot Catalog: entry 0 = BIOS x86, section 0xEF = UEFI ESP
+    cat = bytearray(ISO_SEC)
+    val = bytearray(32)
+    val[0] = 0x01
+    val[1] = 0x00
+    val[4:13] = b"ComputiOS"
+    val[30] = 0x55
+    val[31] = 0xAA
+    s = sum(struct.unpack("<16H", val))
+    struct.pack_into("<H", val, 28, (-s) & 0xFFFF)
+    cat[0:32] = val
+
+    efi_et_sectors = esp_sectors_512 if esp_sectors_512 <= 0xFFFF else 0
+    struct.pack_into("<BBHBBHI", cat, 32, 0x88, 0x00, 0x0000, 0x00, 0x00, 4, CDBOOT_LBA)
+    struct.pack_into("<BBH", cat, 64, 0x91, 0xEF, 1)
+    cat[68:72] = b"UEFI"
+    struct.pack_into("<BBHBBHI", cat, 96, 0x88, 0x00, 0x0000, 0x00, 0x00, efi_et_sectors, ESP_ISO_LBA)
+
+    # Hybrid MBR (LBA 0) with Bootable EFI System Partition pointing to ESP_ISO_LBA
+    mbr = bytearray(stage1_bin.read_bytes())
+    struct.pack_into(
+        "<BBBBBBBBII",
+        mbr,
+        446,
+        0x80,
+        0xFE, 0xFF, 0xFF,
+        0xEF,
+        0xFE, 0xFF, 0xFF,
+        esp_lba_512,
+        esp_sectors_512,
+    )
+    mbr[510:512] = b"\x55\xAA"
+
+    with open(iso_path, "wb+") as f:
+        f.truncate(total_iso_sectors * ISO_SEC)
+        f.seek(0)
+        f.write(mbr)
+        f.seek(512)
+        f.write(stage2_raw)
+        f.seek(16 * ISO_SEC)
+        f.write(pvd)
+        f.seek(17 * ISO_SEC)
+        f.write(brvd)
+        f.seek(18 * ISO_SEC)
+        f.write(term)
+        f.seek(19 * ISO_SEC)
+        f.write(l_path)
+        f.seek(20 * ISO_SEC)
+        f.write(m_path)
+        f.seek(21 * ISO_SEC)
+        f.write(root_dir)
+        f.seek(22 * ISO_SEC)
+        f.write(cat)
+        f.seek(CDBOOT_LBA * ISO_SEC)
+        f.write(stage1_cd_bin.read_bytes())
+        f.seek(STAGE2_LBA * ISO_SEC)
+        f.write(stage2_raw)
+        f.seek(ESP_ISO_LBA * ISO_SEC)
+        f.write(esp_img.read_bytes())
+
+    print(f"Built Hybrid BIOS+UEFI ISO: {iso_path} ({(total_iso_sectors * ISO_SEC) // (1024 * 1024)} MiB)")
 
 
 def build_vhd_footer(disk_bytes: int) -> bytes:
@@ -692,11 +912,9 @@ def create_fat32_image(img_path: Path, size_mb: int = 36) -> None:
         struct.pack_into("<I", fat, clus * 4, nxt)
 
     root_dir = bytearray(spc * sector_size)
-    # Entry 0: Volume label
     root_dir[0:11] = b"CPOSDATA   "
     root_dir[11] = 0x08
 
-    # Entry 1: LFN for "Welcome.txt"
     sfn = b"WELCOME TXT"
     chksum = 0
     for b in sfn:
@@ -715,7 +933,6 @@ def create_fat32_image(img_path: Path, size_mb: int = 36) -> None:
     struct.pack_into("<2H", lfn, 28, *chars[11:13])
     root_dir[32:64] = lfn
 
-    # Entry 2: 8.3 entry for "Welcome.txt"
     ent = bytearray(32)
     ent[0:11] = sfn
     ent[11] = 0x20
@@ -750,7 +967,7 @@ def create_fat32_image(img_path: Path, size_mb: int = 36) -> None:
         f.write(build_vhd_footer(disk_bytes))
 
 
-def build_all(boot_mode: str = "bios") -> Path:
+def build_all(boot_mode: str = "iso", version: str = VERSION) -> Path:
     llvm_bin = detect_llvm_bin()
     nasm = resolve_tool("NASM", "nasm")
     clangxx = resolve_tool("CLANGXX", "clang++", llvm_bin)
@@ -764,15 +981,20 @@ def build_all(boot_mode: str = "bios") -> Path:
     KDRV_BUILD.mkdir(parents=True, exist_ok=True)
     USER_BUILD.mkdir(parents=True, exist_ok=True)
 
-    # 1. Bootloader (BIOS or UEFI)
+    is_iso = boot_mode in ("iso", "iso-uefi")
+    need_bios = is_iso or boot_mode == "bios"
+    need_uefi = is_iso or boot_mode == "uefi"
+
+    # 1. Bootloaders (BIOS and/or UEFI)
     stage1_bin = BUILD_DIR / "stage1.bin"
+    stage1_cd_bin = BUILD_DIR / "stage1_cd.bin"
     stage2_elf = BUILD_DIR / "cposload.elf"
     stage2_bin = BUILD_DIR / "stage2.bin"
     cposload_entry_o = BUILD_DIR / "cposload_entry.o"
     cposload_o = BUILD_DIR / "cposload.o"
     bootx64_efi = BUILD_DIR / "BOOTX64.EFI"
 
-    if boot_mode == "bios":
+    if need_bios:
         boot_cflags = [
             "--target=i386-unknown-none-elf",
             "-m32",
@@ -794,6 +1016,8 @@ def build_all(boot_mode: str = "bios") -> Path:
 
         if needs_rebuild(BOOT_DIR / "stage1.asm", stage1_bin):
             run([nasm, "-f", "bin", str(BOOT_DIR / "stage1.asm"), "-o", str(stage1_bin)])
+        if is_iso and needs_rebuild(BOOT_DIR / "stage1_cd.asm", stage1_cd_bin):
+            run([nasm, "-f", "bin", str(BOOT_DIR / "stage1_cd.asm"), "-o", str(stage1_cd_bin)])
         if needs_rebuild(BOOT_DIR / "cposload_entry.asm", cposload_entry_o):
             run([nasm, "-f", "elf32", str(BOOT_DIR / "cposload_entry.asm"), "-o", str(cposload_entry_o)])
         compile_cxx(clangxx, boot_cflags, BOOT_DIR / "cposload.cpp", cposload_o)
@@ -805,7 +1029,8 @@ def build_all(boot_mode: str = "bios") -> Path:
             ])
         if needs_rebuild(stage2_elf, stage2_bin):
             run([objcopy, "-O", "binary", str(stage2_elf), str(stage2_bin)])
-    else:
+
+    if need_uefi:
         uefi_o = BUILD_DIR / "uefi_boot.o"
         uefi_cxxflags = [
             "--target=x86_64-unknown-windows",
@@ -1011,7 +1236,7 @@ def build_all(boot_mode: str = "bios") -> Path:
             run([lld, "-T", str(user_ld), "-o", str(elf), str(crt0_obj), str(obj), str(libc_a)])
         drv_elfs[name] = elf
 
-    # 4. Pack disk image (BIOS MBR+CPFS or UEFI GPT+ESP+CPFS)
+    # 4. Pack artifact (Hybrid BIOS+UEFI ISO, UEFI GPT img, or BIOS MBR img)
     cpfs_files: dict[str, Path] = {
         "cpos/system/cposkrnl.bin": kernel_bin,
         "cpos/system/bootdrv.pak": bootdrv_pak,
@@ -1080,7 +1305,20 @@ def build_all(boot_mode: str = "bios") -> Path:
         "apps",
     ]
 
-    if boot_mode == "uefi":
+    if is_iso:
+        img_path = BUILD_DIR / f"cpos-v{version}.iso"
+        build_hybrid_iso(
+            img_path,
+            stage1_bin,
+            stage1_cd_bin,
+            stage2_bin,
+            bootx64_efi,
+            kernel_bin,
+            bootdrv_pak,
+            cpfs_dirs,
+            cpfs_files,
+        )
+    elif boot_mode == "uefi":
         img_path = BUILD_DIR / "disk-uefi.img"
         disk_bytes = UEFI_DISK_SECTORS * 512
         cpfs_blocks = (UEFI_CPFS_SECTORS * 512) // BLOCK_SIZE
@@ -1099,12 +1337,13 @@ def build_all(boot_mode: str = "bios") -> Path:
     else:
         img_path = BUILD_DIR / "disk.img"
         total_blocks = (DISK_SIZE_BYTES - (START_LBA * 512)) // BLOCK_SIZE
+        stage2_raw = patch_stage2_cfg(stage2_bin.read_bytes(), START_LBA, 0)
         with open(img_path, "wb+") as f:
             f.truncate(DISK_SIZE_BYTES)
             f.seek(0)
             f.write(stage1_bin.read_bytes())
             f.seek(512)
-            f.write(stage2_bin.read_bytes())
+            f.write(stage2_raw)
             write_cpfs_volume(
                 f,
                 start_lba=START_LBA,
@@ -1123,7 +1362,7 @@ def build_all(boot_mode: str = "bios") -> Path:
     return img_path
 
 
-def run_qemu(img_path: Path, boot_mode: str = "bios", usb: bool = False) -> None:
+def run_qemu(img_path: Path, boot_mode: str = "iso", usb: bool = False) -> None:
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
     sys_name = platform.system()
     machine = platform.machine().lower()
@@ -1146,6 +1385,8 @@ def run_qemu(img_path: Path, boot_mode: str = "bios", usb: bool = False) -> None
             "-drive", f"id=usbdisk,file={img_path},format=raw,if=none",
             "-device", "usb-storage,drive=usbdisk,bus=xhci.0,bootindex=1",
         ]
+    elif img_path.suffix.lower() == ".iso":
+        cmd += ["-cdrom", str(img_path), "-boot", "d"]
     else:
         cmd += [
             "-drive", f"id=disk,file={img_path},format=raw,if=none",
@@ -1158,7 +1399,7 @@ def run_qemu(img_path: Path, boot_mode: str = "bios", usb: bool = False) -> None
         "-rtc", "base=utc",
     ]
 
-    if boot_mode == "uefi":
+    if boot_mode in ("uefi", "iso-uefi"):
         ovmf = find_ovmf_code(qemu)
         cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}"]
 
@@ -1182,14 +1423,19 @@ def main() -> int:
     parser.add_argument("--clean", action="store_true", help="Remove build artifacts and exit")
     parser.add_argument(
         "--boot",
-        choices=["bios", "uefi"],
-        default="bios",
-        help="Boot firmware target (bios or uefi)",
+        choices=["iso", "iso-uefi", "bios", "uefi"],
+        default="iso",
+        help="Target artifact / firmware mode (default: iso builds dual-mode Hybrid ISO)",
+    )
+    parser.add_argument(
+        "--version",
+        default=VERSION,
+        help=f"ISO version string (default: {VERSION})",
     )
     parser.add_argument(
         "--usb",
         action="store_true",
-        help="Boot from xHCI USB storage with USB keyboard and mouse in QEMU",
+        help="Boot image from xHCI USB storage with USB keyboard and mouse in QEMU",
     )
     args = parser.parse_args()
 
@@ -1199,7 +1445,7 @@ def main() -> int:
         print("Cleaned build directory.")
         return 0
 
-    img_path = build_all(args.boot)
+    img_path = build_all(args.boot, args.version)
     if args.run:
         run_qemu(img_path, args.boot, args.usb)
     return 0

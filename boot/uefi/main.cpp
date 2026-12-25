@@ -1,5 +1,6 @@
 #include "efi.hpp"
 #include <common/boot_info.hpp>
+#include <common/boot_menu_ui.hpp>
 #include <stddef.h>
 
 namespace {
@@ -23,6 +24,10 @@ namespace {
         uint16_t limit;
         uint64_t base;
     } __attribute__((packed));
+
+    inline void port_outb(uint16_t p, uint8_t v) {
+        asm volatile("outb %0, %1" :: "a"(v), "Nd"(p));
+    }
 
     void copy_bytes(void* dst, const void* src, uint64_t n) {
         auto* d = reinterpret_cast<volatile uint8_t*>(dst);
@@ -63,12 +68,49 @@ namespace {
         for (;;) asm volatile("cli; hlt");
     }
 
+    boot_menu::Key uefi_poll_key_cb(void* ctx) {
+        auto* st = reinterpret_cast<EFI_SYSTEM_TABLE*>(ctx);
+        if (!st || !st->ConIn) return boot_menu::KEY_NONE;
+        EFI_INPUT_KEY key{};
+        if (st->ConIn->ReadKeyStroke(st->ConIn, &key) != EFI_SUCCESS) {
+            return boot_menu::KEY_NONE;
+        }
+        if (key.ScanCode == 0x17 || key.UnicodeChar == 0x1B) return boot_menu::KEY_ESC;
+        if (key.ScanCode == 0x01) return boot_menu::KEY_UP;
+        if (key.ScanCode == 0x02) return boot_menu::KEY_DOWN;
+        if (key.UnicodeChar == 0x0D || key.UnicodeChar == 0x0A) return boot_menu::KEY_ENTER;
+        if (key.UnicodeChar >= '1' && key.UnicodeChar <= '5') {
+            return static_cast<boot_menu::Key>(boot_menu::KEY_1 + (key.UnicodeChar - '1'));
+        }
+        return boot_menu::KEY_ANY;
+    }
+
+    void uefi_wait_10ms_cb(void* ctx) {
+        auto* st = reinterpret_cast<EFI_SYSTEM_TABLE*>(ctx);
+        if (st && st->BootServices && st->BootServices->Stall) {
+            st->BootServices->Stall(10000);
+        }
+    }
+
+    void uefi_reboot_cb(void* ctx) {
+        auto* st = reinterpret_cast<EFI_SYSTEM_TABLE*>(ctx);
+        if (st && st->RuntimeServices && st->RuntimeServices->ResetSystem) {
+            st->RuntimeServices->ResetSystem(0, EFI_SUCCESS, 0, nullptr);
+        }
+        port_outb(0xCF9, 0x06);
+        port_outb(0x64, 0xFE);
+        for (;;) asm volatile("cli; hlt");
+    }
+
     uint32_t rank_resolution(uint32_t w, uint32_t h) {
-        if (w == 1920 && h == 1080) return 5;
-        if (w == 1600 && h == 900) return 4;
-        if (w == 1440 && h == 900) return 3;
-        if (w == 1280 && h == 720) return 2;
-        if (w == 1024 && h == 768) return 1;
+        if (w == 1920 && h == 1080) return 8;
+        if (w == 1600 && h == 900) return 7;
+        if (w == 1440 && h == 900) return 6;
+        if (w == 1366 && h == 768) return 5;
+        if (w == 1280 && (h == 1024 || h == 800)) return 4;
+        if (w == 1280 && h == 720) return 3;
+        if (w == 1024 && h == 768) return 2;
+        if (w == 800 && h == 600) return 1;
         return 0;
     }
 
@@ -289,7 +331,6 @@ extern "C" void* memcpy(void* dst, const void* src, size_t n) {
 
 extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable) {
     SystemTable->BootServices->SetWatchdogTimer(0, 0, 0, nullptr);
-    con_puts(SystemTable, "Starting ComputiOS (UEFI)...\n");
 
     boot::BootInfo bi{};
     bi.magic = boot::BOOT_INFO_MAGIC;
@@ -305,6 +346,18 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* 
         halt_error(SystemTable, "Failed to initialize UEFI Graphics Output Protocol.");
     }
 
+    uint8_t* logo_stage = nullptr;
+    uint64_t logo_size = 0;
+    static const char16_t LPATH[] = u"\\EFI\\CPOS\\LOGO.BMP";
+    load_esp_file(ImageHandle, SystemTable, LPATH, 1024ULL * 1024ULL, false, &logo_stage, &logo_size);
+
+    boot_menu::Callbacks menu_cb{ SystemTable, uefi_poll_key_cb, uefi_wait_10ms_cb, uefi_reboot_cb };
+    bi.flags |= boot_menu::run(&bi, true, logo_stage, (uint32_t)logo_size, menu_cb);
+
+    if (logo_stage && logo_size > 0) {
+        SystemTable->BootServices->FreePages(reinterpret_cast<uint64_t>(logo_stage), (logo_size + 4095ULL) / 4096ULL);
+    }
+
     uint8_t* krnl_stage = nullptr;
     uint64_t krnl_size = 0;
     static const char16_t KPATH[] = u"\\EFI\\CPOS\\CPOSKRNL.BIN";
@@ -318,6 +371,15 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* 
     if (load_esp_file(ImageHandle, SystemTable, PPATH, 8ULL * 1024ULL * 1024ULL, true, &pak_stage, &pak_size)) {
         bi.bootdrv_phys = reinterpret_cast<uint64_t>(pak_stage);
         bi.bootdrv_size = pak_size;
+    }
+
+    uint8_t* rd_stage = nullptr;
+    uint64_t rd_size = 0;
+    static const char16_t RPATH[] = u"\\EFI\\CPOS\\CPFS.IMG";
+    if (load_esp_file(ImageHandle, SystemTable, RPATH, 128ULL * 1024ULL * 1024ULL, true, &rd_stage, &rd_size)) {
+        bi.ramdisk_phys = reinterpret_cast<uint64_t>(rd_stage);
+        bi.ramdisk_size = rd_size;
+        bi.flags |= boot::BOOT_FLAG_RAMDISK;
     }
 
     uint64_t map_cap = 32768;

@@ -22,6 +22,7 @@
 #include <drivers/input/ps2.hpp>
 #include <drivers/input/ps2_register.hpp>
 #include <drivers/storage/block.hpp>
+#include <drivers/storage/ramdisk.hpp>
 #include <gfx/graphics.hpp>
 #include <gfx/boot_splash.hpp>
 #include <libk/memory.hpp>
@@ -51,12 +52,12 @@ extern "C" void enter_usermode(uint64_t rip, uint64_t rsp);
 static void enable_sse() {
     uint64_t cr0, cr4;
     asm volatile("mov %%cr0, %0" : "=r"(cr0));
-    cr0 &= ~(1ULL << 2); // clear EM
-    cr0 |= (1ULL << 1); // set MP
+    cr0 &= ~(1ULL << 2);
+    cr0 |= (1ULL << 1);
     asm volatile("mov %0, %%cr0" :: "r"(cr0) : "memory");
 
     asm volatile("mov %%cr4, %0" : "=r"(cr4));
-    cr4 |= (1ULL << 9) | (1ULL << 10); // OSFXSR | OSXMMEXCPT
+    cr4 |= (1ULL << 9) | (1ULL << 10);
     asm volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
 
     asm volatile("fninit");
@@ -107,6 +108,8 @@ extern "C" void kernel_main() {
     boot::BootInfo bi = *reinterpret_cast<const boot::BootInfo*>(FB_INFO_PHYS);
     bool has_ext = (bi.magic == boot::BOOT_INFO_MAGIC);
     bool is_uefi = has_ext && ((bi.flags & boot::BOOT_FLAG_UEFI) != 0);
+    bool is_safe_mode = has_ext && ((bi.flags & boot::BOOT_FLAG_SAFE_MODE) != 0);
+    bool is_verbose = has_ext && ((bi.flags & boot::BOOT_FLAG_VERBOSE) != 0);
     uint64_t cpfs_start_lba = (has_ext && bi.cpfs_start_lba != 0) ? bi.cpfs_start_lba : boot::CPFS_BIOS_START_LBA;
     uint64_t acpi_rsdp_phys = has_ext ? bi.acpi_rsdp_phys : 0;
 
@@ -119,17 +122,14 @@ extern "C" void kernel_main() {
     kputs("CPOSKRNL: Getting Ready...");
     kputs("CPOSKRNL: GDT, TSS & IDT initialized.");
     kputs("CPOSKRNL: Logging to Serial Port COM1.");
-    kputs(is_uefi ? "CPOSKRNL: Boot firmware is UEFI" : "CPOSKRNL: Boot firmware is Legacy BIOS");
-    kprintf("CPOSKRNL: CPFS LBA=%x ACPI RSDP=%x\n", cpfs_start_lba, acpi_rsdp_phys);
+    kputs(is_uefi ? "CPOSKRNL: Boot firmware: UEFI" : "CPOSKRNL: Boot firmware: Legacy BIOS");
+    kprintf("CPOSKRNL: CPFS LBA=%x ACPI RSDP=%x flags=%x\n", cpfs_start_lba, acpi_rsdp_phys, has_ext ? bi.flags : 0u);
 
-    // 3. Memory
-    pmm::init();
-    if (has_ext && bi.bootdrv_phys && bi.bootdrv_size) {
-        pmm::reserve_range(bi.bootdrv_phys, bi.bootdrv_size);
-    }
-    if (has_ext && bi.ramdisk_phys && bi.ramdisk_size) {
-        pmm::reserve_range(bi.ramdisk_phys, bi.ramdisk_size);
-    }
+    // 3. Memory (reserve preloaded BOOTDRV.PAK and live RAM disk before placing PMM bitmap)
+    pmm::init(
+        has_ext ? bi.bootdrv_phys : 0, has_ext ? bi.bootdrv_size : 0,
+        has_ext ? bi.ramdisk_phys : 0, has_ext ? bi.ramdisk_size : 0
+    );
     vmm::init();
     heap_init();
     kputs("CPOSKRNL: Memory Management System initialized.");
@@ -149,7 +149,6 @@ extern "C" void kernel_main() {
     acpi::set_rsdp_hint(acpi_rsdp_phys);
     pic_remap();
     if (!apic::init(1000)) {
-        // fallback to PIC if APIC bring up fails
         outb(0x21, 0xF8);
         outb(0xA1, 0xEF);
     }
@@ -179,8 +178,13 @@ extern "C" void kernel_main() {
     ps2_kb_register();
     ps2_mouse_register();
 
-    // BLOCK LAYER & MODULAR BOOT-START KERNEL DRIVERS (.drv)
+    // BLOCK LAYER, LIVE RAM DISK & MODULAR BOOT-START KERNEL DRIVERS (.drv)
     blk::init();
+    int32_t ramdisk_id = -1;
+    if (has_ext && bi.ramdisk_phys && bi.ramdisk_size) {
+        ramdisk_id = ramdisk::init(bi.ramdisk_phys, bi.ramdisk_size);
+    }
+
     kdrv::init();
     if (has_ext && bi.bootdrv_phys && bi.bootdrv_size) {
         uint32_t loaded = kdrv::load_pack(bi.bootdrv_phys, bi.bootdrv_size);
@@ -191,7 +195,6 @@ extern "C" void kernel_main() {
     kputs("CPOSKRNL: PCI initialized.");
 
     kdm::Device d{};
-
     d = {}; d.name = "ps2"; d.bus = kdm::BusType::PLATFORM; kdm::kdm_register_device(d);
     d = {}; d.name = "ps2-kb"; d.bus = kdm::BusType::PLATFORM; kdm::kdm_register_device(d);
     d = {}; d.name = "ps2-mouse"; d.bus = kdm::BusType::PLATFORM; kdm::kdm_register_device(d);
@@ -200,20 +203,16 @@ extern "C" void kernel_main() {
     kputs("CPOSKRNL: KDM device/driver bind complete.");
     boot_splash::set_progress(65);
 
-    uint8_t sector0[512] = {};
-    if (blk::disk_count() > 0 && blk::read_sectors(0, 0, 1, sector0)) {
-        kprintf("BLK0 LBA0 read OK! sig=%x %x first4=%x %x %x %x\n",
-                sector0[510], sector0[511],
-                sector0[0], sector0[1], sector0[2], sector0[3]);
-    } else {
-        kputs("BLK0 LBA0 read skipped or FAILED!");
-    }
-
-    // 8. Filesystems
+    // 8. Filesystems (prefer preloaded live RAM disk so ISO/USB boots regardless of host storage controller)
     vfs::init();
     int32_t root_disk = -1;
+    if (ramdisk_id >= 0 && cpfs::mount((uint32_t)ramdisk_id, 0, "1:/")) {
+        root_disk = ramdisk_id;
+        kputs("CPOSKRNL: Mounted live root volume '1:/' from RAM disk.");
+    }
+
     uint32_t ndisks = blk::disk_count();
-    for (uint32_t idx = 0; idx < ndisks; idx++) {
+    for (uint32_t idx = 0; root_disk < 0 && idx < ndisks; idx++) {
         if (cpfs::mount(idx, cpfs_start_lba, "1:/")) {
             root_disk = (int32_t)idx;
             break;
@@ -244,8 +243,15 @@ extern "C" void kernel_main() {
     boot_splash::set_progress(85);
 
     // Remaining Ring 0 drivers (.drv) + Ring 3 UDM drivers (.elf) + Login handoff
-    kdm::kdm_load_kernel_drivers("1:/cpos/system/drivers");
-    kdm::kdm_bind_udm_drivers("1:/cpos/drivers");
+    if (is_verbose) {
+        kputs("CPOSKRNL: Verbose boot flag active.");
+    }
+    if (is_safe_mode) {
+        kputs("CPOSKRNL: Safe Mode active (skipping extra drivers and UDM services).");
+    } else {
+        kdm::kdm_load_kernel_drivers("1:/cpos/system/drivers");
+        kdm::kdm_bind_udm_drivers("1:/cpos/drivers");
+    }
     boot_splash::set_progress(95);
 
     if (!elf::spawn("1:/cpos/system/login.elf")) {

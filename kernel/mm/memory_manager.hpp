@@ -9,7 +9,7 @@ struct __attribute__((packed)) E820Entry {
 };
 
 namespace pmm {
-    void init(); // call this once in kernel
+    void init(uint64_t rsv1_phys = 0, uint64_t rsv1_size = 0, uint64_t rsv2_phys = 0, uint64_t rsv2_size = 0);
     uint64_t alloc_frame(); // returns a physical address, 4KiB aligned, or 0 if it fails
     void free_frame(uint64_t addr); // free a previously allocated frame
 

@@ -44,7 +44,8 @@ You can see the roadmap at: [computios.web.app/#roadmap](https://computios.web.a
 - PCI-E MSI/MSI-X
 
 ## Current Work In Progress
-
+- More real hardware support
+- Boot Menu + Boot Configuration File
 
 ## What I'm planning to add in the future (in a loosely straight order)
 - Window resizing

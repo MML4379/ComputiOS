@@ -220,8 +220,6 @@ namespace fat32 {
         return true;
     }
 
-    // FAT table access with single-sector read cache
-
     static bool read_fat_sector(Volume* vol, uint64_t fat_sec) {
         if (vol->fat_cache_valid && vol->cached_fat_sec == fat_sec) return true;
         if (!read_sector(vol, vol->fat_start_lba + fat_sec, vol->fat_cache)) return false;
@@ -335,8 +333,6 @@ namespace fat32 {
         sync_fsinfo(vol);
         return true;
     }
-
-    // Linear directory slot access across a directory's cluster chain
 
     static bool locate_dir_slot(Volume* vol, uint32_t dir_clus, uint32_t slot, uint64_t* out_lba, uint32_t* out_off) {
         uint32_t cl_steps = slot / vol->entries_per_cluster;
@@ -692,7 +688,6 @@ namespace fat32 {
             chain_steps++;
         }
 
-        // Extend the directory cluster chain until we have enough trailing free slots
         if (run_len == 0) run_start = linear_slot;
         while (run_len < needed) {
             uint32_t new_clus = alloc_cluster(vol, last_clus);
@@ -862,8 +857,6 @@ namespace fat32 {
         return ctx.empty;
     }
 
-    // VFS callbacks
-
     static bool fat32_stat(void* ctx, const char* rel_path, vfs::FileInfo* out) {
         auto* vol = reinterpret_cast<Volume*>(ctx);
         ParsedEntry ent{};
@@ -948,7 +941,6 @@ namespace fat32 {
         bool exists = dir_lookup(vol, parent_clus, leaf_name, &existing);
         if (exists && (existing.raw.attr & ATTR_DIRECTORY)) return false;
 
-        // Allocate and populate new cluster chain before mutating directory entry
         uint32_t new_first = 0;
         uint32_t prev = 0;
         const uint8_t* src = reinterpret_cast<const uint8_t*>(buf);
@@ -1024,7 +1016,6 @@ namespace fat32 {
             return false;
         }
 
-        // Write "." and ".." entries inside the new directory cluster
         DirEntry83 dot{};
         memset(dot.name, ' ', 11);
         dot.name[0] = '.';
@@ -1036,7 +1027,6 @@ namespace fat32 {
         dotdot.name[0] = '.';
         dotdot.name[1] = '.';
         dotdot.attr = ATTR_DIRECTORY;
-        // Per FAT32 spec, ".." pointing to root directory uses cluster 0
         set_entry_cluster(dotdot, (parent_clus == vol->root_cluster) ? 0 : parent_clus);
 
         if (!write_dir_slot(vol, new_clus, 0, &dot) ||
@@ -1100,7 +1090,6 @@ namespace fat32 {
             if (target_clus >= 2 && !dir_is_empty(vol, target_clus)) return false;
         }
 
-        // Mark all LFN slots and the 8.3 entry slot as deleted (0xE5)
         for (uint32_t slot = target.start_slot; slot <= target.sfn_slot; slot++) {
             uint8_t raw[32];
             if (!read_dir_slot(vol, parent_clus, slot, raw)) return false;
@@ -1138,6 +1127,11 @@ namespace fat32 {
         return true;
     }
 
+    static void fat32_unmount(void* ctx) {
+        auto* vol = reinterpret_cast<Volume*>(ctx);
+        delete vol;
+    }
+
     static bool parse_bpb(const uint8_t sec[SECTOR_SIZE], Bpb32* out) {
         if (sec[510] != 0x55 || sec[511] != 0xAA) return false;
         Bpb32 bpb{};
@@ -1156,23 +1150,72 @@ namespace fat32 {
         return true;
     }
 
+    static bool find_gpt_fat32_part(uint32_t disk_idx, uint64_t* out_lba, Bpb32* out_bpb) {
+        // Microsoft Basic Data GUID: EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+        static constexpr uint8_t BASIC_DATA_GUID[16] = {
+            0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
+            0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7
+        };
+
+        uint8_t hdr[SECTOR_SIZE];
+        if (!blk::read_sectors(disk_idx, 1, 1, hdr)) return false;
+        if (memcmp(hdr, "EFI PART", 8) != 0) return false;
+
+        uint64_t ent_lba = 0;
+        uint32_t num_ents = 0;
+        uint32_t ent_sz = 0;
+        memcpy(&ent_lba, hdr + 72, sizeof(ent_lba));
+        memcpy(&num_ents, hdr + 80, sizeof(num_ents));
+        memcpy(&ent_sz, hdr + 84, sizeof(ent_sz));
+
+        if (num_ents > 128) num_ents = 128;
+        if (ent_lba < 2 || ent_sz < 128 || ent_sz > SECTOR_SIZE || (SECTOR_SIZE % ent_sz) != 0) return false;
+
+        uint32_t per_sec = SECTOR_SIZE / ent_sz;
+        uint8_t esec[SECTOR_SIZE];
+        uint8_t psec[SECTOR_SIZE];
+
+        for (uint32_t i = 0; i < num_ents; i++) {
+            if ((i % per_sec) == 0) {
+                if (!blk::read_sectors(disk_idx, ent_lba + (i / per_sec), 1, esec)) return false;
+            }
+            const uint8_t* ent = esec + (i % per_sec) * ent_sz;
+            if (memcmp(ent, BASIC_DATA_GUID, 16) != 0) continue;
+
+            uint64_t first_lba = 0;
+            uint64_t last_lba = 0;
+            memcpy(&first_lba, ent + 32, sizeof(first_lba));
+            memcpy(&last_lba, ent + 40, sizeof(last_lba));
+            if (first_lba == 0 || last_lba < first_lba) continue;
+
+            if (blk::read_sectors(disk_idx, first_lba, 1, psec) && parse_bpb(psec, out_bpb)) {
+                *out_lba = first_lba;
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool mount(uint32_t disk_idx, uint64_t start_lba, const char* mount_prefix) {
         uint8_t sec[SECTOR_SIZE];
         if (!blk::read_sectors(disk_idx, start_lba, 1, sec)) {
-            kprintf("FAT32: failed to read sector %u on disk %u\n", (uint32_t)start_lba, disk_idx);
             return false;
         }
 
         uint64_t part_lba = start_lba;
         Bpb32 bpb{};
         if (!parse_bpb(sec, &bpb)) {
-            // If start_lba is 0 and holds an MBR, look for a FAT32 partition (0x0B or 0x0C)
             bool found_part = false;
             if (start_lba == 0 && sec[510] == 0x55 && sec[511] == 0xAA) {
+                bool is_gpt = false;
                 for (int i = 0; i < 4; i++) {
                     MbrPart p{};
                     memcpy(&p, sec + 446 + i * 16, sizeof(p));
-                    if ((p.type == 0x0B || p.type == 0x0C) && p.lba_start > 0) {
+                    if (p.type == 0xEE) {
+                        is_gpt = true;
+                        break;
+                    }
+                    if ((p.type == 0x0B || p.type == 0x0C || p.type == 0x0E) && p.lba_start > 0) {
                         uint8_t psec[SECTOR_SIZE];
                         if (blk::read_sectors(disk_idx, p.lba_start, 1, psec) && parse_bpb(psec, &bpb)) {
                             part_lba = p.lba_start;
@@ -1181,9 +1224,11 @@ namespace fat32 {
                         }
                     }
                 }
+                if (!found_part && is_gpt) {
+                    found_part = find_gpt_fat32_part(disk_idx, &part_lba, &bpb);
+                }
             }
             if (!found_part) {
-                kprintf("FAT32: invalid BPB on disk %u LBA %u\n", disk_idx, (uint32_t)start_lba);
                 return false;
             }
         }
@@ -1191,11 +1236,11 @@ namespace fat32 {
         uint64_t data_offset = (uint64_t)bpb.reserved_sectors + (uint64_t)bpb.num_fats * bpb.fat_size_32;
         uint32_t total_clusters = (uint32_t)((bpb.total_sectors_32 - data_offset) / bpb.sectors_per_cluster);
         if (total_clusters < 2) {
-            kputs("FAT32: volume has too few clusters");
             return false;
         }
 
         auto* vol = new Volume{};
+        if (!vol) return false;
         vol->disk_idx = disk_idx;
         vol->part_lba = part_lba;
         vol->sectors_per_cluster = bpb.sectors_per_cluster;
@@ -1213,7 +1258,6 @@ namespace fat32 {
         vol->cached_fat_sec = 0;
         vol->fat_cache_valid = false;
 
-        // Load FSInfo free count / allocation hint if valid
         if (vol->fs_info_sector != 0 && vol->fs_info_sector != 0xFFFF) {
             uint8_t fsinfo[SECTOR_SIZE];
             if (read_sector(vol, part_lba + vol->fs_info_sector, fsinfo)) {
@@ -1237,10 +1281,16 @@ namespace fat32 {
         ops.list_dir = fat32_list_dir;
         ops.unlink = fat32_unlink;
         ops.statfs = fat32_statfs;
+        ops.unmount = fat32_unmount;
+
+        uint64_t disk_gen = blk::get_generation(disk_idx);
+        if (!vfs::mount(mount_prefix, ops, vol, disk_idx, disk_gen)) {
+            delete vol;
+            return false;
+        }
 
         kprintf("FAT32: mounted at '%s' (disk %u, LBA %u, %u clusters, %u B/cluster)\n",
                 mount_prefix, disk_idx, (uint32_t)part_lba, vol->total_clusters, vol->cluster_bytes);
-
-        return vfs::mount(mount_prefix, ops, vol);
+        return true;
     }
 }

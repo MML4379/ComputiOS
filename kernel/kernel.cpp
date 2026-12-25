@@ -125,7 +125,7 @@ extern "C" void kernel_main() {
     kputs(is_uefi ? "CPOSKRNL: Boot firmware: UEFI" : "CPOSKRNL: Boot firmware: Legacy BIOS");
     kprintf("CPOSKRNL: CPFS LBA=%x ACPI RSDP=%x flags=%x\n", cpfs_start_lba, acpi_rsdp_phys, has_ext ? bi.flags : 0u);
 
-    // 3. Memory (reserve preloaded BOOTDRV.PAK and live RAM disk before placing PMM bitmap)
+    // 3. Memory
     pmm::init(
         has_ext ? bi.bootdrv_phys : 0, has_ext ? bi.bootdrv_size : 0,
         has_ext ? bi.ramdisk_phys : 0, has_ext ? bi.ramdisk_size : 0
@@ -203,7 +203,7 @@ extern "C" void kernel_main() {
     kputs("CPOSKRNL: KDM device/driver bind complete.");
     boot_splash::set_progress(65);
 
-    // 8. Filesystems (prefer preloaded live RAM disk so ISO/USB boots regardless of host storage controller)
+    // 8. Filesystems
     vfs::init();
     int32_t root_disk = -1;
     if (ramdisk_id >= 0 && cpfs::mount((uint32_t)ramdisk_id, 0, "1:/")) {
@@ -229,17 +229,8 @@ extern "C" void kernel_main() {
         for (;;) asm volatile("cli; hlt");
     }
 
-    bool fat_mounted = false;
-    for (uint32_t idx = 0; idx < ndisks; idx++) {
-        if ((int32_t)idx == root_disk) continue;
-        if (fat32::mount(idx, 0, "2:/")) {
-            fat_mounted = true;
-            break;
-        }
-    }
-    if (!fat_mounted) {
-        kputs("CPOSKRNL: No secondary FAT32 volume mounted on '2:/'");
-    }
+    vfs::bind_mount_disk("1:/", (uint32_t)root_disk, blk::get_generation((uint32_t)root_disk));
+    vfs::automount_all();
     boot_splash::set_progress(85);
 
     // Remaining Ring 0 drivers (.drv) + Ring 3 UDM drivers (.elf) + Login handoff
@@ -250,6 +241,7 @@ extern "C" void kernel_main() {
         kputs("CPOSKRNL: Safe Mode active (skipping extra drivers and UDM services).");
     } else {
         kdm::kdm_load_kernel_drivers("1:/cpos/system/drivers");
+        vfs::poll_hotplug();
         kdm::kdm_bind_udm_drivers("1:/cpos/drivers");
     }
     boot_splash::set_progress(95);
@@ -268,6 +260,7 @@ extern "C" void kernel_main() {
     for (;;) {
         scheduler::reap();
         kdrv::poll_loop_hooks();
+        vfs::poll_hotplug();
         asm volatile("hlt");
     }
 }

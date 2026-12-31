@@ -3,29 +3,32 @@
 #include <cpos/audio.hpp>
 
 namespace {
-    constexpr int32_t WIN_W = 720;
-    constexpr int32_t WIN_H = 520;
-    constexpr int32_t SIDEBAR_W = 176;
+    constexpr int32_t WIN_W = 760;
+    constexpr int32_t WIN_H = 548;
+    constexpr int32_t SIDEBAR_W = 192;
     constexpr int32_t STATUS_H = 30;
+    constexpr int MAX_AVATARS = 6;
+    constexpr int MAX_PICTURES = 6;
+    constexpr int GRAD_COUNT = 6;
 
-    // Shared Personalization layout constants (used by both render and click hit-testing)
-    constexpr int32_t PANE_X = SIDEBAR_W + 18;
-    constexpr int32_t PANE_W = WIN_W - PANE_X - 18;
+    constexpr int32_t PANE_X = SIDEBAR_W + 20;
+    constexpr int32_t PANE_W = WIN_W - PANE_X - 20;
 
-    constexpr int32_t MODE_CARD_Y = 56;
-    constexpr int32_t MODE_BTN_Y  = 98;
-    constexpr int32_t MODE_BTN_W  = 136;
+    constexpr int32_t MODE_CARD_Y = 58;
+    constexpr int32_t MODE_BTN_Y  = 100;
+    constexpr int32_t MODE_BTN_W  = 176;
     constexpr int32_t MODE_BTN_H  = 32;
 
-    constexpr int32_t ACC_CARD_Y  = 148;
-    constexpr int32_t ACC_GRID_Y  = 190;
-    constexpr int32_t ACC_GAP     = 10;
-    constexpr int32_t ACC_TILE_W  = (PANE_W - 28 - ACC_GAP * 3) / 4;
-    constexpr int32_t ACC_TILE_H  = 36;
+    constexpr int32_t ACC_CARD_Y = 154;
+    constexpr int32_t ACC_GRID_Y = 196;
+    constexpr int32_t ACC_GAP = 10;
+    constexpr int32_t ACC_TILE_W = (PANE_W - 28 - ACC_GAP * 3) / 4;
+    constexpr int32_t ACC_TILE_H = 36;
 
-    constexpr int32_t WALL_CARD_Y = 286;
-    constexpr int32_t WALL_TAB_Y  = 326;
-    constexpr int32_t WALL_GRID_Y = 362;
+    constexpr int32_t WALL_CARD_Y = 296;
+    constexpr int32_t WALL_CARD_H = 212;
+    constexpr int32_t WALL_TAB_Y = 337;
+    constexpr int32_t WALL_GRID_Y = 374;
 
     enum class Tab : int {
         Personalization = 0,
@@ -35,9 +38,8 @@ namespace {
     };
 
     enum class WallTab : int {
-        Scenes = 0,
-        Gradients = 1,
-        Solid = 2
+        Pictures = 0,
+        Gradients = 1
     };
 
     enum class InputFocus : int {
@@ -63,37 +65,38 @@ namespace {
         { cpos::ui::AccentColor::Purple, "Purple", 0x7A44E3 }
     };
 
-    struct WallOption {
-        char label[28];
+    struct PictureOption {
+        char label[32];
         char value[128];
+        uint32_t fallback_top;
+        uint32_t fallback_bot;
+        cpos::ui::Bitmap thumb;
+    };
+
+    struct GradOption {
+        const char* label;
+        const char* value;
         uint32_t c_top;
         uint32_t c_bot;
+        bool uses_accent;
     };
 
-    constexpr WallOption GRAD_OPTS[6] = {
-        { "Beautiful Sky", "grad:2563EB:0A1931", 0x2563EB, 0x0A1931 },
-        { "Northern Teal", "grad:0D9488:0A192F", 0x0D9488, 0x0A192F },
-        { "Sunset", "grad:EA580C:3B0764", 0xEA580C, 0x3B0764 },
-        { "Royal Amethyst", "grad:7C3AED:1E1B4B", 0x7C3AED, 0x1E1B4B },
-        { "Emerald Mist", "grad:16A34A:052E16", 0x16A34A, 0x052E16 },
-        { "Steel Slate", "grad:64748B:0F172A", 0x64748B, 0x0F172A }
+    struct AvatarOption {
+        char path[96];
+        cpos::ui::Bitmap bmp;
     };
 
-    constexpr WallOption SOLID_OPTS[10] = {
-        { "Obsidian", "solid:0B1018", 0x0B1018, 0x0B1018 },
-        { "Navy", "solid:102542", 0x102542, 0x102542 },
-        { "Slate", "solid:273447", 0x273447, 0x273447 },
-        { "Teal", "solid:0F4C5C", 0x0F4C5C, 0x0F4C5C },
-        { "Forest", "solid:14452F", 0x14452F, 0x14452F },
-        { "Indigo", "solid:2B2D6E", 0x2B2D6E, 0x2B2D6E },
-        { "Plum", "solid:4A1D4D", 0x4A1D4D, 0x4A1D4D },
-        { "Crimson", "solid:6B1D2A", 0x6B1D2A, 0x6B1D2A },
-        { "Copper", "solid:6E3B1E", 0x6E3B1E, 0x6E3B1E },
-        { "Royalty", "solid:AB2230", 0xAB2230, 0xAB2230 }
+    constexpr GradOption GRAD_OPTS[GRAD_COUNT] = {
+        { "Midnight", "preset:midnight", 0x26528A, 0x0A101A, true  },
+        { "Aurora", "preset:aurora", 0x1F8A8A, 0x081B2E, false },
+        { "Dusk Horizon", "preset:sunset", 0xC9646A, 0x241B3D, false },
+        { "Beautiful Sky", "grad:2563EB:0A1931", 0x2563EB, 0x0A1931, false },
+        { "Northern Teal", "grad:0D9488:0A192F", 0x0D9488, 0x0A192F, false },
+        { "Royal Amethyst", "grad:7C3AED:1E1B4B", 0x7C3AED, 0x1E1B4B, false }
     };
 
     Tab g_tab = Tab::Personalization;
-    WallTab g_wall_tab = WallTab::Scenes;
+    WallTab g_wall_tab = WallTab::Pictures;
     InputFocus g_focus = InputFocus::None;
     bool g_shift = false;
 
@@ -111,12 +114,35 @@ namespace {
     int32_t g_audio_volume = 67;
     char g_cpu_brand[49] = {};
 
-    WallOption g_scenes[6] = {};
-    int g_scene_count = 0;
+    PictureOption g_pictures[MAX_PICTURES] = {};
+    int g_pic_count = 0;
     char g_wall_path[128] = {};
+
+    AvatarOption g_avatars[MAX_AVATARS] = {};
+    int g_avatar_count = 0;
+    int g_selected_avatar = 0;
+
+    inline int32_t imax(int32_t a, int32_t b) { return a > b ? a : b; }
+    inline int32_t iclamp(int32_t v, int32_t lo, int32_t hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
 
     bool hit(int32_t mx, int32_t my, int32_t x, int32_t y, int32_t w, int32_t h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
+    }
+
+    char to_lower_ch(char c) {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+
+    int str_cmp_ci(const char* a, const char* b) {
+        while (*a && *b) {
+            char ca = to_lower_ch(*a), cb = to_lower_ch(*b);
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+            a++; b++;
+        }
+        if (*a == *b) return 0;
+        return (*a == '\0') ? -1 : 1;
     }
 
     bool starts_with(const char* s, const char* pre) {
@@ -125,6 +151,15 @@ namespace {
             if (s[i] != pre[i]) return false;
         }
         return true;
+    }
+
+    bool ends_with_bmp(const char* s) {
+        int n = cpos::gui::str_len(s);
+        if (n < 4) return false;
+        return s[n - 4] == '.' &&
+               to_lower_ch(s[n - 3]) == 'b' &&
+               to_lower_ch(s[n - 2]) == 'm' &&
+               to_lower_ch(s[n - 1]) == 'p';
     }
 
     void append_str(char* buf, int& pos, int max_len, const char* s) {
@@ -136,13 +171,19 @@ namespace {
         char tmp[24];
         int len = 0;
         if (v == 0) tmp[len++] = '0';
-        else { while (v > 0) { tmp[len++] = (char)('0' + (v % 10)); v /= 10; } }
+        else { while (v > 0) { tmp[len++] = static_cast<char>('0' + (v % 10)); v /= 10; } }
         for (int i = len - 1; i >= 0 && pos < max_len - 1; i--) buf[pos++] = tmp[i];
         buf[pos] = '\0';
     }
 
     void format_bytes(uint64_t bytes, char* buf, int& pos, int max_len) {
-        if (bytes >= 1024ULL * 1024ULL) {
+        if (bytes >= 1024ULL * 1024ULL * 1024ULL) {
+            uint64_t tenths = (bytes * 10ULL + 512ULL * 1024ULL * 1024ULL) / (1024ULL * 1024ULL * 1024ULL);
+            append_u64(buf, pos, max_len, tenths / 10ULL);
+            append_str(buf, pos, max_len, ".");
+            append_u64(buf, pos, max_len, tenths % 10ULL);
+            append_str(buf, pos, max_len, " GiB");
+        } else if (bytes >= 1024ULL * 1024ULL) {
             append_u64(buf, pos, max_len, bytes / (1024ULL * 1024ULL));
             append_str(buf, pos, max_len, " MiB");
         } else if (bytes >= 1024ULL) {
@@ -152,6 +193,85 @@ namespace {
             append_u64(buf, pos, max_len, bytes);
             append_str(buf, pos, max_len, " B");
         }
+    }
+
+    void format_picture_label(const char* filename, char* out, int cap) {
+        int len = cpos::gui::str_len(filename);
+        if (len > 4 && filename[len - 4] == '.') len -= 4;
+        int p = 0;
+        bool cap_next = true;
+        for (int i = 0; i < len && p < cap - 1; i++) {
+            char c = filename[i];
+            if (c == '_' || c == '-') {
+                out[p++] = ' ';
+                cap_next = true;
+            } else {
+                if (cap_next && c >= 'a' && c <= 'z') {
+                    c = static_cast<char>(c - 'a' + 'A');
+                }
+                out[p++] = c;
+                cap_next = (c == ' ');
+            }
+        }
+        out[p] = '\0';
+    }
+
+    bool make_wallpaper_thumb(const char* path, cpos::ui::Bitmap* out, int32_t tw, int32_t th) {
+        if (!path || !out || tw <= 0 || th <= 0) return false;
+        *out = {};
+
+        cpos::sys::FileInfo fi{};
+        if (cpos::sys::stat(path, &fi) != 0 || fi.size == 0 || fi.size > 16ULL * 1024ULL * 1024ULL) {
+            return false;
+        }
+
+        cpos::ui::Bitmap src{};
+        if (!cpos::ui::load_bmp(path, &src) || !src.valid()) return false;
+
+        uint64_t bytes = static_cast<uint64_t>(tw) * static_cast<uint64_t>(th) * 4ULL;
+        auto* dst = static_cast<uint32_t*>(cpos::sys::mmap(bytes));
+        if (!dst) {
+            cpos::ui::free_bmp(&src);
+            return false;
+        }
+
+        // Aspect-preserving center-crop cover downsample (2x2 tap average per pixel)
+        int64_t scale_x = (static_cast<int64_t>(src.width) << 16) / tw;
+        int64_t scale_y = (static_cast<int64_t>(src.height) << 16) / th;
+        int64_t step = (scale_x < scale_y) ? scale_x : scale_y;
+        int64_t src_w_used = (step * tw) >> 16;
+        int64_t src_h_used = (step * th) >> 16;
+        int64_t off_x = (static_cast<int64_t>(src.width) - src_w_used) / 2;
+        int64_t off_y = (static_cast<int64_t>(src.height) - src_h_used) / 2;
+        int32_t tap_dx = imax(1, static_cast<int32_t>(step >> 17));
+        int32_t tap_dy = imax(1, static_cast<int32_t>(step >> 17));
+
+        for (int32_t y = 0; y < th; y++) {
+            int32_t sy0 = iclamp(static_cast<int32_t>(off_y + ((step * y) >> 16)), 0, src.height - 1);
+            int32_t sy1 = iclamp(sy0 + tap_dy, 0, src.height - 1);
+            const uint32_t* r0 = src.pixels + static_cast<uint64_t>(sy0) * src.width;
+            const uint32_t* r1 = src.pixels + static_cast<uint64_t>(sy1) * src.width;
+            uint32_t* drow = dst + static_cast<uint64_t>(y) * tw;
+
+            for (int32_t x = 0; x < tw; x++) {
+                int32_t sx0 = iclamp(static_cast<int32_t>(off_x + ((step * x) >> 16)), 0, src.width - 1);
+                int32_t sx1 = iclamp(sx0 + tap_dx, 0, src.width - 1);
+                uint32_t p0 = r0[sx0], p1 = r0[sx1], p2 = r1[sx0], p3 = r1[sx1];
+                uint32_t r = (((p0 >> 16) & 0xFFu) + ((p1 >> 16) & 0xFFu) +
+                              ((p2 >> 16) & 0xFFu) + ((p3 >> 16) & 0xFFu) + 2u) >> 2;
+                uint32_t g = (((p0 >> 8) & 0xFFu) + ((p1 >> 8) & 0xFFu) +
+                              ((p2 >> 8) & 0xFFu) + ((p3 >> 8) & 0xFFu) + 2u) >> 2;
+                uint32_t b = ((p0 & 0xFFu) + (p1 & 0xFFu) +
+                              (p2 & 0xFFu) + (p3 & 0xFFu) + 2u) >> 2;
+                drow[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+            }
+        }
+
+        cpos::ui::free_bmp(&src);
+        out->pixels = dst;
+        out->width = tw;
+        out->height = th;
+        return true;
     }
 
     void read_cpu_brand(char out[49]) {
@@ -194,43 +314,96 @@ namespace {
         }
     }
 
-    void load_wallpaper_options() {
-        g_scene_count = 0;
-        auto add_scene = [&](const char* label, const char* val, uint32_t top, uint32_t bot) {
-            if (g_scene_count >= 6) return;
-            WallOption& o = g_scenes[g_scene_count++];
-            cpos::gui::str_copy(o.label, label, sizeof(o.label));
-            cpos::gui::str_copy(o.value, val, sizeof(o.value));
-            o.c_top = top;
-            o.c_bot = bot;
+    void load_avatar_options() {
+        g_avatar_count = 0;
+        static constexpr const char* FALLBACKS[MAX_AVATARS] = {
+            "orb.bmp", "lake.bmp", "aurora.bmp", "botanical.bmp", "cat.bmp", "compass.bmp"
         };
-
-        static cpos::sys::DirEntry ents[8];
-        int64_t n = cpos::sys::readdir("1:/cpos/wallpapers", ents, 8);
-        for (int64_t i = 0; i < n && g_scene_count < 2; i++) {
-            if (ents[i].type == cpos::sys::TYPE_DIR) continue;
-            char full[128] = {};
-            int p = 0;
-            append_str(full, p, sizeof(full), "1:/cpos/wallpapers/");
-            append_str(full, p, sizeof(full), ents[i].name);
-
-            char lbl[28] = {};
-            cpos::gui::str_copy(lbl, ents[i].name, sizeof(lbl));
-            int len = cpos::gui::str_len(lbl);
-            if (len > 4 && lbl[len - 4] == '.') lbl[len - 4] = '\0';
-            if (lbl[0] >= 'a' && lbl[0] <= 'z') lbl[0] = static_cast<char>(lbl[0] - 'a' + 'A');
-            add_scene(lbl, full, 0x5680A8u, 0x162436u);
+        auto* ents = static_cast<cpos::sys::DirEntry*>(
+            cpos::sys::mmap(16 * sizeof(cpos::sys::DirEntry))
+        );
+        if (ents) {
+            int64_t n = cpos::sys::readdir("1:/cpos/profile_img", ents, 16);
+            for (int64_t i = 0; i < n && g_avatar_count < MAX_AVATARS; i++) {
+                if (ents[i].type == cpos::sys::TYPE_DIR || !ends_with_bmp(ents[i].name)) continue;
+                int p = 0;
+                g_avatars[g_avatar_count].path[0] = '\0';
+                append_str(g_avatars[g_avatar_count].path, p, sizeof(g_avatars[g_avatar_count].path), "1:/cpos/profile_img/");
+                append_str(g_avatars[g_avatar_count].path, p, sizeof(g_avatars[g_avatar_count].path), ents[i].name);
+                cpos::ui::load_bmp(g_avatars[g_avatar_count].path, &g_avatars[g_avatar_count].bmp);
+                g_avatar_count++;
+            }
+            cpos::sys::munmap(ents, 16 * sizeof(cpos::sys::DirEntry));
+        }
+        if (g_avatar_count == 0) {
+            for (int i = 0; i < MAX_AVATARS; i++) {
+                int p = 0;
+                g_avatars[i].path[0] = '\0';
+                append_str(g_avatars[i].path, p, sizeof(g_avatars[i].path), "1:/cpos/profile_img/");
+                append_str(g_avatars[i].path, p, sizeof(g_avatars[i].path), FALLBACKS[i]);
+                cpos::ui::load_bmp(g_avatars[i].path, &g_avatars[i].bmp);
+                g_avatar_count++;
+            }
         }
 
-        add_scene("Twilight Lake", "preset:twilight", 0x5B86ADu, 0x152230u);
-        add_scene("Aurora Glass", "preset:aurora",   0x1F8A8Au, 0x081B2Eu);
-        add_scene("Midnight", "preset:midnight", 0x26528Au, 0x0A101Au);
-        add_scene("Dusk Horizon", "preset:sunset",   0xC9646Au, 0x241B3Du);
+        char cur_av[128] = {};
+        cpos::ui::load_user_avatar(g_active_user, cur_av, sizeof(cur_av));
+        g_selected_avatar = 0;
+        for (int i = 0; i < g_avatar_count; i++) {
+            if (cpos::gui::str_eq(g_avatars[i].path, cur_av)) {
+                g_selected_avatar = i;
+                break;
+            }
+        }
+    }
+
+    void load_wallpaper_options() {
+        for (int i = 0; i < g_pic_count; i++) {
+            cpos::ui::free_bmp(&g_pictures[i].thumb);
+            g_pictures[i] = {};
+        }
+        g_pic_count = 0;
+
+        static cpos::sys::DirEntry ents[16];
+        int64_t n = cpos::sys::readdir("1:/cpos/wallpapers", ents, 16);
+
+        char names[MAX_PICTURES][64] = {};
+        int ncnt = 0;
+        for (int64_t i = 0; i < n && ncnt < MAX_PICTURES; i++) {
+            if (ents[i].type == cpos::sys::TYPE_DIR || !ends_with_bmp(ents[i].name)) continue;
+            cpos::gui::str_copy(names[ncnt++], ents[i].name, 64);
+        }
+
+        // Sort wallpaper filenames alphabetically for consistent ordering
+        for (int i = 0; i < ncnt; i++) {
+            for (int j = i + 1; j < ncnt; j++) {
+                if (str_cmp_ci(names[i], names[j]) > 0) {
+                    char tmp[64];
+                    cpos::gui::str_copy(tmp, names[i], 64);
+                    cpos::gui::str_copy(names[i], names[j], 64);
+                    cpos::gui::str_copy(names[j], tmp, 64);
+                }
+            }
+        }
+
+        for (int i = 0; i < ncnt; i++) {
+            PictureOption& po = g_pictures[g_pic_count++];
+            format_picture_label(names[i], po.label, sizeof(po.label));
+            int p = 0;
+            po.value[0] = '\0';
+            append_str(po.value, p, sizeof(po.value), "1:/cpos/wallpapers/");
+            append_str(po.value, p, sizeof(po.value), names[i]);
+            po.fallback_top = (i == 0) ? 0x5B86ADu : 0x364152u;
+            po.fallback_bot = (i == 0) ? 0x152230u : 0xD99652u;
+            make_wallpaper_thumb(po.value, &po.thumb, 232, 84);
+        }
 
         cpos::ui::load_wallpaper_config(g_wall_path, sizeof(g_wall_path));
-        if (starts_with(g_wall_path, "grad:")) g_wall_tab = WallTab::Gradients;
-        else if (starts_with(g_wall_path, "solid:")) g_wall_tab = WallTab::Solid;
-        else g_wall_tab = WallTab::Scenes;
+        if (ends_with_bmp(g_wall_path) || starts_with(g_wall_path, "1:/cpos/wallpapers/")) {
+            g_wall_tab = WallTab::Pictures;
+        } else {
+            g_wall_tab = WallTab::Gradients;
+        }
     }
 
     void broadcast_theme() {
@@ -253,14 +426,17 @@ namespace {
             sizeof(g_status));
     }
 
-    void apply_wallpaper(const char* path) {
+    void apply_wallpaper(const char* path, bool accent_reactive = false) {
         cpos::gui::str_copy(g_wall_path, path, sizeof(g_wall_path));
         bool saved = cpos::ui::save_wallpaper_config(g_wall_path);
         broadcast_theme();
-        cpos::gui::str_copy(g_status,
-            saved ? "Updated desktop wallpaper."
-                  : "Failed to write wallpaper.cfg.",
-            sizeof(g_status));
+        if (!saved) {
+            cpos::gui::str_copy(g_status, "Failed to write wallpaper.cfg.", sizeof(g_status));
+        } else if (accent_reactive) {
+            cpos::gui::str_copy(g_status, "Applied accent-adaptive gradient (changes with Accent Color).", sizeof(g_status));
+        } else {
+            cpos::gui::str_copy(g_status, "Updated desktop wallpaper.", sizeof(g_status));
+        }
     }
 
     void hash_password(const char* pw, char* out_hex) {
@@ -270,12 +446,12 @@ namespace {
         }
         uint32_t h = 2166136261u;
         for (int i = 0; pw[i]; i++) {
-            h ^= (uint8_t)pw[i];
+            h ^= static_cast<uint8_t>(pw[i]);
             h *= 16777619u;
         }
         static constexpr char HEX[] = "0123456789ABCDEF";
         for (int i = 7; i >= 0; i--) {
-            out_hex[i] = HEX[h & 0xF];
+            out_hex[i] = HEX[h & 0xFu];
             h >>= 4;
         }
         out_hex[8] = '\0';
@@ -295,8 +471,8 @@ namespace {
             cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
         if (fd >= 0) {
             int hlen = cpos::gui::str_len(hash);
-            if (hlen > 0) cpos::sys::write((uint64_t)fd, hash, (uint64_t)hlen);
-            cpos::sys::close((uint64_t)fd);
+            if (hlen > 0) cpos::sys::write(static_cast<uint64_t>(fd), hash, static_cast<uint64_t>(hlen));
+            cpos::sys::close(static_cast<uint64_t>(fd));
             g_pass_buf[0] = '\0';
             g_focus = InputFocus::None;
             cpos::gui::str_copy(g_status,
@@ -355,9 +531,11 @@ namespace {
         if (fd >= 0) {
             char def_hash[16] = {};
             hash_password("cpos", def_hash);
-            cpos::sys::write((uint64_t)fd, def_hash, 8);
-            cpos::sys::close((uint64_t)fd);
+            cpos::sys::write(static_cast<uint64_t>(fd), def_hash, 8);
+            cpos::sys::close(static_cast<uint64_t>(fd));
         }
+
+        cpos::ui::save_user_avatar(g_newuser_buf, "1:/cpos/profile_img/orb.bmp");
 
         cpos::gui::str_copy(g_status, "Created user '", sizeof(g_status));
         int sp = cpos::gui::str_len(g_status);
@@ -367,14 +545,17 @@ namespace {
         g_focus = InputFocus::None;
     }
 
-    void draw_textbox(cpos::gui::Surface& s, cpos::TrueTypeFont* font, const cpos::ui::Palette& pal,
-                      int32_t x, int32_t y, int32_t w, int32_t h,
-                      const char* text, const char* placeholder, bool focused, bool masked = false) {
-        s.fill_rect(x, y, w, h, pal.win_bg);
-        s.draw_rect(x, y, w, h, focused ? pal.accent_primary : pal.border);
+    void draw_pill_input(cpos::gui::Surface& s, cpos::TrueTypeFont* font, const cpos::ui::Palette& pal,
+                         int32_t x, int32_t y, int32_t w, int32_t h,
+                         const char* text, const char* placeholder, bool focused, bool masked = false) {
+        bool dark = (pal.mode == cpos::ui::ThemeMode::Dark);
+        uint32_t bg = dark ? 0x09111Cu : 0xE8F0F8u;
+        uint32_t bdr = focused ? pal.accent_primary : (dark ? 0x324B68u : 0x9FB7D0u);
+        cpos::ui::draw_aero_pill(s, x, y, w, h, bg, bg, bg, bdr, 235, 10);
 
         char disp[40] = {};
         int len = cpos::gui::str_len(text);
+        int32_t ty = y + (h - 14) / 2;
         if (len > 0) {
             if (masked) {
                 int m = (len < 36) ? len : 36;
@@ -388,37 +569,35 @@ namespace {
                 disp[dl] = '_';
                 disp[dl + 1] = '\0';
             }
-            cpos::ui::draw_label(s, font, x + 8, y + 6, disp, pal.text_primary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, x + 12, ty, disp, pal.text_primary, 13.0f, 1);
         } else if (focused) {
-            cpos::ui::draw_label(s, font, x + 8, y + 6, "_", pal.text_primary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, x + 12, ty, "_", pal.text_primary, 13.0f, 1);
         } else if (placeholder) {
-            cpos::ui::draw_label(s, font, x + 8, y + 6, placeholder, pal.text_secondary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, x + 12, ty, placeholder, pal.text_secondary, 13.0f, 1);
         }
     }
 
     void draw_grad_preview(cpos::gui::Surface& s, int32_t x, int32_t y, int32_t w, int32_t h,
                            uint32_t c_top, uint32_t c_bot) {
-        for (int32_t row = 0; row < h; row++) {
-            uint8_t t = (h > 1) ? static_cast<uint8_t>((row * 255) / (h - 1)) : 0;
-            uint32_t col = cpos::ui::blend_rgb(c_bot, c_top, t);
-            s.fill_rect(x, y + row, w, 1, col);
-        }
+        cpos::ui::draw_aero_pill(s, x, y, w, h, c_top, cpos::ui::blend_rgb(c_top, c_bot, 128), c_bot, c_bot, 255, 6);
     }
 
     void render(cpos::gui::Window& win, cpos::TrueTypeFont* font) {
         auto& s = win.surface;
         const auto& pal = g_pal;
+        bool dark = (pal.mode == cpos::ui::ThemeMode::Dark);
         s.clear(pal.win_bg);
 
         int32_t body_h = WIN_H - STATUS_H;
 
-        // Left navigation rail
+        // Left navigation rail with real ComputiOS Orb badge
         s.fill_rect(0, 0, SIDEBAR_W, body_h, pal.sidebar_bg);
         s.fill_rect(SIDEBAR_W, 0, 1, body_h, pal.border);
 
-        cpos::ui::draw_label(s, font, 16, 14, "Control Panel", pal.text_primary, 16.0f, 2);
-        cpos::ui::draw_label(s, font, 16, 36, "System Settings", pal.text_secondary, 12.0f, 1);
-        s.fill_rect(12, 56, SIDEBAR_W - 24, 1, pal.border);
+        cpos::ui::draw_c_orb(s, 30, 32, 15, false, 15, 255);
+        cpos::ui::draw_label(s, font, 54, 15, "Settings", pal.text_primary, 16.5f, 2);
+        cpos::ui::draw_label(s, font, 54, 36, "ComputiOS 0.5.0", pal.text_secondary, 11.5f, 1);
+        s.fill_rect(14, 62, SIDEBAR_W - 28, 1, pal.border);
 
         const char* nav_labels[4] = {
             "Personalization",
@@ -427,31 +606,35 @@ namespace {
             "Audio & Power"
         };
         for (int i = 0; i < 4; i++) {
-            int32_t ny = 68 + i * 36;
-            bool sel = ((int)g_tab == i);
-            s.fill_rect(8, ny, SIDEBAR_W - 16, 30, sel ? pal.row_selected : pal.sidebar_bg);
-            if (sel) s.fill_rect(8, ny, 3, 30, pal.accent_primary);
-            cpos::ui::draw_label(s, font, 20, ny + 7, nav_labels[i],
-                                 sel ? pal.text_primary : pal.text_secondary, 14.0f, 1);
+            int32_t ny = 76 + i * 38;
+            bool sel = (static_cast<int>(g_tab) == i);
+            if (sel) {
+                uint32_t bg = pal.row_selected;
+                cpos::ui::draw_aero_pill(s, 10, ny, SIDEBAR_W - 20, 32,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, bg, 40), bg, bg,
+                                         pal.accent_primary, 240, 8);
+                s.fill_rect(12, ny + 7, 3, 18, pal.accent_hover);
+            }
+            cpos::ui::draw_label(s, font, 24, ny + 8, nav_labels[i],
+                                 sel ? (dark ? 0xFFFFFFu : pal.text_primary) : pal.text_secondary,
+                                 13.5f, 1);
         }
 
         int32_t cx = PANE_X;
         int32_t cw = PANE_W;
 
         if (g_tab == Tab::Personalization) {
-            cpos::ui::draw_label(s, font, cx, 14, "Appearance & Theme", pal.text_primary, 17.0f, 2);
-            cpos::ui::draw_label(s, font, cx, 36, "Customize window surfaces, accent colors, and desktop background.",
+            cpos::ui::draw_label(s, font, cx, 14, "Appearance & Theme", pal.text_primary, 18.0f, 2);
+            cpos::ui::draw_label(s, font, cx, 37, "Customize glass surfaces, accent colors, and desktop background.",
                                  pal.text_secondary, 12.0f, 1);
 
-            // Card 1: Color Mode
-            cpos::ui::draw_card(s, font, pal, cx, MODE_CARD_Y, cw, 84, "Color Mode");
-            cpos::ui::draw_button(s, font, pal, cx + 14, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H, "Dark Mode",
+            cpos::ui::draw_card(s, font, pal, cx, MODE_CARD_Y, cw, 86, "Glass Material");
+            cpos::ui::draw_button(s, font, pal, cx + 14, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H, "Smoked Dark Glass",
                                   false, g_mode == cpos::ui::ThemeMode::Dark);
-            cpos::ui::draw_button(s, font, pal, cx + 162, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H, "Light Mode",
+            cpos::ui::draw_button(s, font, pal, cx + 198, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H, "Frosted Light Glass",
                                   false, g_mode == cpos::ui::ThemeMode::Light);
 
-            // Card 2: Accent Color (8 swatches, 2x4 grid)
-            cpos::ui::draw_card(s, font, pal, cx, ACC_CARD_Y, cw, 130, "Accent Color");
+            cpos::ui::draw_card(s, font, pal, cx, ACC_CARD_Y, cw, 132, "Accent Color");
             for (int i = 0; i < 8; i++) {
                 int r = i / 4;
                 int c = i % 4;
@@ -459,140 +642,226 @@ namespace {
                 int32_t sy = ACC_GRID_Y + r * (ACC_TILE_H + 8);
                 bool active = (g_accent == ACCENTS[i].id);
 
-                s.fill_rect(sx, sy, ACC_TILE_W, ACC_TILE_H, active ? pal.row_selected : pal.win_bg);
-                s.fill_rect(sx + 6, sy + 6, 24, 24, ACCENTS[i].hex);
-                s.draw_rect(sx + 6, sy + 6, 24, 24, active ? pal.text_primary : pal.border);
-                s.draw_rect(sx, sy, ACC_TILE_W, ACC_TILE_H, active ? pal.accent_primary : pal.border);
-                if (active) s.draw_rect(sx + 1, sy + 1, ACC_TILE_W - 2, ACC_TILE_H - 2, pal.accent_primary);
-
-                cpos::ui::draw_label(s, font, sx + 38, sy + 10, ACCENTS[i].name, pal.text_primary, 13.0f, 1);
+                uint32_t bg = active ? pal.row_selected : pal.win_bg;
+                cpos::ui::draw_aero_pill(s, sx, sy, ACC_TILE_W, ACC_TILE_H,
+                                         bg, bg, bg, active ? pal.accent_primary : pal.border, 235, 8);
+                cpos::ui::draw_aero_pill(s, sx + 7, sy + 7, 22, 22,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, ACCENTS[i].hex, 120),
+                                         ACCENTS[i].hex,
+                                         cpos::ui::blend_rgb(0x000000u, ACCENTS[i].hex, 75),
+                                         active ? 0xFFFFFFu : ACCENTS[i].hex, 255, 6);
+                cpos::ui::draw_label(s, font, sx + 36, sy + 10, ACCENTS[i].name, pal.text_primary, 13.0f, 1);
             }
 
-            // Card 3: Desktop Wallpaper (Scenes / Gradients / Solid Color)
-            cpos::ui::draw_card(s, font, pal, cx, WALL_CARD_Y, cw, 194, "Desktop Wallpaper");
+            cpos::ui::draw_card(s, font, pal, cx, WALL_CARD_Y, cw, WALL_CARD_H, "Desktop Wallpaper");
 
-            cpos::ui::draw_button(s, font, pal, cx + 14,  WALL_TAB_Y, 142, 26, "Pictures & Scenes",
-                                  false, g_wall_tab == WallTab::Scenes);
-            cpos::ui::draw_button(s, font, pal, cx + 164, WALL_TAB_Y, 104, 26, "Gradients",
+            cpos::ui::draw_button(s, font, pal, cx + 14,  WALL_TAB_Y, 112, 28, "Pictures",
+                                  false, g_wall_tab == WallTab::Pictures);
+            cpos::ui::draw_button(s, font, pal, cx + 134, WALL_TAB_Y, 112, 28, "Gradients",
                                   false, g_wall_tab == WallTab::Gradients);
-            cpos::ui::draw_button(s, font, pal, cx + 276, WALL_TAB_Y, 108, 26, "Solid Color",
-                                  false, g_wall_tab == WallTab::Solid);
 
-            if (g_wall_tab == WallTab::Scenes || g_wall_tab == WallTab::Gradients) {
-                const WallOption* list = (g_wall_tab == WallTab::Scenes) ? g_scenes : GRAD_OPTS;
-                int count = (g_wall_tab == WallTab::Scenes) ? g_scene_count : 6;
+            if (g_wall_tab == WallTab::Pictures) {
+                const char* dir_note = "1:/cpos/wallpapers/";
+                int32_t dnw = cpos::ui::measure_label(font, dir_note, 11.5f, 1);
+                cpos::ui::draw_label(s, font, cx + cw - 14 - dnw, WALL_TAB_Y + 8,
+                                     dir_note, pal.text_secondary, 11.5f, 1);
+
+                if (g_pic_count == 0) {
+                    cpos::ui::draw_label(s, font, cx + 16, WALL_GRID_Y + 24,
+                                         "No .bmp wallpapers found in 1:/cpos/wallpapers/.",
+                                         pal.text_secondary, 13.0f, 1);
+                } else if (g_pic_count <= 2) {
+                    int32_t gap = 12;
+                    int32_t tile_w = (cw - 28 - gap) / 2;
+                    int32_t tile_h = 120;
+                    for (int i = 0; i < g_pic_count; i++) {
+                        int32_t wx = cx + 14 + i * (tile_w + gap);
+                        int32_t wy = WALL_GRID_Y;
+                        bool active = cpos::gui::str_eq(g_wall_path, g_pictures[i].value);
+
+                        uint32_t bg = active ? pal.row_selected : pal.win_bg;
+                        cpos::ui::draw_aero_pill(s, wx, wy, tile_w, tile_h,
+                                                 bg, bg, bg, active ? pal.accent_primary : pal.border, 235, 10);
+                        if (g_pictures[i].thumb.valid()) {
+                            cpos::ui::draw_bitmap_scaled(s, g_pictures[i].thumb,
+                                                         wx + 6, wy + 6, tile_w - 12, 84, 7, 255);
+                        } else {
+                            draw_grad_preview(s, wx + 6, wy + 6, tile_w - 12, 84,
+                                              g_pictures[i].fallback_top, g_pictures[i].fallback_bot);
+                        }
+                        int32_t lw = cpos::ui::measure_label(font, g_pictures[i].label, 13.0f, 1);
+                        cpos::ui::draw_label(s, font, wx + (tile_w - lw) / 2, wy + 96,
+                                             g_pictures[i].label, pal.text_primary, 13.0f, 1);
+                    }
+                } else {
+                    int32_t gap = 10;
+                    int32_t tile_w = (cw - 28 - gap * 2) / 3;
+                    int32_t tile_h = 56;
+                    for (int i = 0; i < g_pic_count; i++) {
+                        int r = i / 3;
+                        int c = i % 3;
+                        int32_t wx = cx + 14 + c * (tile_w + gap);
+                        int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
+                        bool active = cpos::gui::str_eq(g_wall_path, g_pictures[i].value);
+
+                        uint32_t bg = active ? pal.row_selected : pal.win_bg;
+                        cpos::ui::draw_aero_pill(s, wx, wy, tile_w, tile_h,
+                                                 bg, bg, bg, active ? pal.accent_primary : pal.border, 235, 9);
+                        if (g_pictures[i].thumb.valid()) {
+                            cpos::ui::draw_bitmap_scaled(s, g_pictures[i].thumb,
+                                                         wx + 6, wy + 6, tile_w - 12, 26, 6, 255);
+                        } else {
+                            draw_grad_preview(s, wx + 6, wy + 6, tile_w - 12, 26,
+                                              g_pictures[i].fallback_top, g_pictures[i].fallback_bot);
+                        }
+                        int32_t lw = cpos::ui::measure_label(font, g_pictures[i].label, 12.0f, 1);
+                        cpos::ui::draw_label(s, font, wx + (tile_w - lw) / 2, wy + 37,
+                                             g_pictures[i].label, pal.text_primary, 12.0f, 1);
+                    }
+                }
+            } else {
+                // Legend indicating that Accent-badged gradients change with the theme accent color
+                const char* note = "Accent badge follows theme";
+                int32_t nw = cpos::ui::measure_label(font, note, 11.5f, 1);
+                int32_t nx = cx + cw - 14 - nw;
+                cpos::ui::draw_aero_pill(s, nx - 14, WALL_TAB_Y + 10, 8, 8,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, pal.accent_primary, 110),
+                                         pal.accent_primary, pal.accent_primary, 0xFFFFFFu, 255, 4);
+                cpos::ui::draw_label(s, font, nx, WALL_TAB_Y + 8, note, pal.text_secondary, 11.5f, 1);
+
                 int32_t gap = 10;
                 int32_t tile_w = (cw - 28 - gap * 2) / 3;
-                int32_t tile_h = 50;
+                int32_t tile_h = 56;
 
-                for (int i = 0; i < count; i++) {
+                for (int i = 0; i < GRAD_COUNT; i++) {
                     int r = i / 3;
                     int c = i % 3;
                     int32_t wx = cx + 14 + c * (tile_w + gap);
                     int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
-                    bool active = cpos::gui::str_eq(g_wall_path, list[i].value);
+                    bool active = cpos::gui::str_eq(g_wall_path, GRAD_OPTS[i].value);
 
-                    s.fill_rect(wx, wy, tile_w, tile_h, active ? pal.row_selected : pal.win_bg);
-                    draw_grad_preview(s, wx + 6, wy + 6, tile_w - 12, 21, list[i].c_top, list[i].c_bot);
-                    s.draw_rect(wx + 6, wy + 6, tile_w - 12, 21, pal.border);
-                    s.draw_rect(wx, wy, tile_w, tile_h, active ? pal.accent_primary : pal.border);
-                    if (active) s.draw_rect(wx + 1, wy + 1, tile_w - 2, tile_h - 2, pal.accent_primary);
+                    uint32_t bg = active ? pal.row_selected : pal.win_bg;
+                    cpos::ui::draw_aero_pill(s, wx, wy, tile_w, tile_h,
+                                             bg, bg, bg, active ? pal.accent_primary : pal.border, 235, 9);
 
-                    int32_t lw = cpos::ui::measure_label(font, list[i].label, 12.5f, 1);
-                    cpos::ui::draw_label(s, font, wx + (tile_w - lw) / 2, wy + 31,
-                                         list[i].label, pal.text_primary, 12.5f, 1);
-                }
-            } else {
-                int32_t gap = 8;
-                int32_t tile_w = (cw - 28 - gap * 4) / 5;
-                int32_t tile_h = 50;
+                    uint32_t c_top = GRAD_OPTS[i].c_top;
+                    uint32_t c_bot = GRAD_OPTS[i].c_bot;
+                    if (GRAD_OPTS[i].uses_accent) {
+                        if (dark) {
+                            c_top = cpos::ui::blend_rgb(pal.accent_primary, 0x0B1420u, 118);
+                            c_bot = cpos::ui::blend_rgb(pal.accent_primary, 0x060A10u, 42);
+                        } else {
+                            c_top = cpos::ui::blend_rgb(pal.accent_primary, 0xE8F1FAu, 70);
+                            c_bot = cpos::ui::blend_rgb(pal.accent_primary, 0xB8D0E8u, 115);
+                        }
+                    }
 
-                for (int i = 0; i < 10; i++) {
-                    int r = i / 5;
-                    int c = i % 5;
-                    int32_t wx = cx + 14 + c * (tile_w + gap);
-                    int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
-                    bool active = cpos::gui::str_eq(g_wall_path, SOLID_OPTS[i].value);
+                    draw_grad_preview(s, wx + 6, wy + 6, tile_w - 12, 26, c_top, c_bot);
 
-                    s.fill_rect(wx, wy, tile_w, tile_h, active ? pal.row_selected : pal.win_bg);
-                    s.fill_rect(wx + 6, wy + 6, tile_w - 12, 21, SOLID_OPTS[i].c_top);
-                    s.draw_rect(wx + 6, wy + 6, tile_w - 12, 21, pal.border);
-                    s.draw_rect(wx, wy, tile_w, tile_h, active ? pal.accent_primary : pal.border);
-                    if (active) s.draw_rect(wx + 1, wy + 1, tile_w - 2, tile_h - 2, pal.accent_primary);
+                    if (GRAD_OPTS[i].uses_accent) {
+                        const char* tag = "Accent";
+                        int32_t tw = cpos::ui::measure_label(font, tag, 10.0f, 1);
+                        int32_t bw = tw + 12;
+                        int32_t bx = wx + tile_w - 10 - bw;
+                        int32_t by = wy + 11;
+                        uint32_t b_top = cpos::ui::blend_rgb(0xFFFFFFu, pal.accent_primary, 95);
+                        uint32_t b_bot = cpos::ui::blend_rgb(0x000000u, pal.accent_primary, 65);
+                        cpos::ui::draw_aero_pill(s, bx, by, bw, 16, b_top, pal.accent_primary, b_bot, 0xFFFFFFu, 235, 8);
+                        cpos::ui::draw_shadow_label(s, font, bx + 6, by + 2, tag, 0xFFFFFFu, 10.0f, 1);
+                    }
 
-                    int32_t lw = cpos::ui::measure_label(font, SOLID_OPTS[i].label, 12.0f, 1);
-                    cpos::ui::draw_label(s, font, wx + (tile_w - lw) / 2, wy + 31,
-                                         SOLID_OPTS[i].label, pal.text_primary, 12.0f, 1);
+                    int32_t lw = cpos::ui::measure_label(font, GRAD_OPTS[i].label, 12.0f, 1);
+                    cpos::ui::draw_label(s, font, wx + (tile_w - lw) / 2, wy + 37,
+                                         GRAD_OPTS[i].label, pal.text_primary, 12.0f, 1);
                 }
             }
         } else if (g_tab == Tab::Accounts) {
-            cpos::ui::draw_label(s, font, cx, 16, "User Accounts", pal.text_primary, 17.0f, 2);
-            cpos::ui::draw_label(s, font, cx, 38, "Manage active session credentials and local user profiles.",
+            cpos::ui::draw_label(s, font, cx, 14, "User Accounts", pal.text_primary, 18.0f, 2);
+            cpos::ui::draw_label(s, font, cx, 37, "Manage profile picture, credentials, and local user accounts.",
                                  pal.text_secondary, 12.0f, 1);
 
-            cpos::ui::draw_card(s, font, pal, cx, 64, cw, 150, "Current Session");
-            cpos::ui::draw_label(s, font, cx + 16, 104, "Signed in as:", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(s, font, cx + 120, 104, g_active_user, pal.text_primary, 13.0f, 1);
+            cpos::ui::draw_card(s, font, pal, cx, 60, cw, 152, "Current Session");
+            const cpos::ui::Bitmap* cur_bmp = (g_avatar_count > 0) ? &g_avatars[g_selected_avatar].bmp : nullptr;
+            cpos::ui::draw_profile_tile(s, cx + 16, 104, 64, 14, cur_bmp, false, false);
 
-            cpos::ui::draw_label(s, font, cx + 16, 126, "Home Folder:", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(s, font, cx + 120, 126, g_home_dir, pal.text_primary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, cx + 96, 108, g_active_user[0] ? g_active_user : "User",
+                                 pal.text_primary, 16.5f, 2);
+            cpos::ui::draw_label(s, font, cx + 96, 132, g_home_dir, pal.text_secondary, 12.0f, 1);
 
-            cpos::ui::draw_label(s, font, cx + 16, 158, "New Password:", pal.text_secondary, 13.0f, 1);
-            draw_textbox(s, font, pal, cx + 120, 152, 180, 28, g_pass_buf, "Click to type...",
-                         g_focus == InputFocus::NewPassword, true);
-            cpos::ui::draw_button(s, font, pal, cx + 310, 152, 118, 28, "Update Pass", false, false);
+            cpos::ui::draw_label(s, font, cx + 96, 173, "New Password:", pal.text_secondary, 12.5f, 1);
+            draw_pill_input(s, font, pal, cx + 194, 166, 188, 30, g_pass_buf, "Leave blank to clear...",
+                            g_focus == InputFocus::NewPassword, true);
+            cpos::ui::draw_button(s, font, pal, cx + 390, 166, 122, 30, "Update Pass", false, false);
 
-            cpos::ui::draw_card(s, font, pal, cx, 228, cw, 120, "Create Local Account");
-            cpos::ui::draw_label(s, font, cx + 16, 272, "Username:", pal.text_secondary, 13.0f, 1);
-            draw_textbox(s, font, pal, cx + 120, 266, 180, 28, g_newuser_buf, "e.g. guest",
-                         g_focus == InputFocus::NewUsername, false);
-            cpos::ui::draw_button(s, font, pal, cx + 310, 266, 118, 28, "Create User", false, false);
-            cpos::ui::draw_label(s, font, cx + 16, 308, "Provisions 1:/users/<name> with default password 'cpos'.",
+            cpos::ui::draw_card(s, font, pal, cx, 224, cw, 128, "Profile Picture (1:/cpos/profile_img)");
+            int32_t tile_sz = 66;
+            int32_t gap = 14;
+            int32_t grid_w = MAX_AVATARS * tile_sz + (MAX_AVATARS - 1) * gap;
+            int32_t gx = cx + (cw - grid_w) / 2;
+            int32_t gy = 272;
+            for (int i = 0; i < g_avatar_count; i++) {
+                int32_t tx = gx + i * (tile_sz + gap);
+                cpos::ui::draw_profile_tile(s, tx, gy, tile_sz, 14, &g_avatars[i].bmp,
+                                            i == g_selected_avatar, false);
+            }
+
+            cpos::ui::draw_card(s, font, pal, cx, 364, cw, 134, "Create Local Account");
+            cpos::ui::draw_label(s, font, cx + 16, 417, "Username:", pal.text_secondary, 13.0f, 1);
+            draw_pill_input(s, font, pal, cx + 124, 410, 230, 30, g_newuser_buf, "e.g. guest",
+                            g_focus == InputFocus::NewUsername, false);
+            cpos::ui::draw_button(s, font, pal, cx + 364, 410, 148, 30, "Create User", false, true);
+            cpos::ui::draw_label(s, font, cx + 16, 454, "Provisions 1:/users/<name> with default password 'cpos'.",
                                  pal.text_secondary, 12.0f, 1);
         } else if (g_tab == Tab::StorageSystem) {
-            cpos::ui::draw_label(s, font, cx, 16, "Storage & System", pal.text_primary, 17.0f, 2);
-            cpos::ui::draw_label(s, font, cx, 38, "Live CPFS volume capacity and hardware diagnostics.",
+            cpos::ui::draw_label(s, font, cx, 14, "Storage & System", pal.text_primary, 18.0f, 2);
+            cpos::ui::draw_label(s, font, cx, 37, "Mounted numeric volumes and hardware specifications.",
                                  pal.text_secondary, 12.0f, 1);
 
-            cpos::ui::draw_card(s, font, pal, cx, 64, cw, 136, "System Volume (1:/ - CPFS v2)");
-            cpos::sys::FsStats st{};
-            if (cpos::sys::statfs("1:/", &st) == 0 && st.total_blocks > 0) {
-                uint64_t used_b  = st.used_blocks * st.block_size;
-                uint64_t free_b  = st.free_blocks * st.block_size;
+            cpos::ui::draw_card(s, font, pal, cx, 60, cw, 224, "Mounted Volumes");
+            int shown = 0;
+            for (int v = 1; v <= 8 && shown < 4; v++) {
+                char root[4] = { static_cast<char>('0' + v), ':', '/', '\0' };
+                cpos::sys::FsStats st{};
+                if (cpos::sys::statfs(root, &st) != 0 || st.total_blocks == 0) continue;
+
+                uint64_t used_b = st.used_blocks * st.block_size;
+                uint64_t free_b = st.free_blocks * st.block_size;
                 uint64_t total_b = st.total_blocks * st.block_size;
 
-                int32_t bx = cx + 16, by = 108, bw = cw - 32, bh = 16;
-                s.fill_rect(bx, by, bw, bh, pal.win_bg);
-                s.draw_rect(bx, by, bw, bh, pal.border);
+                int32_t vy = 102 + shown * 43;
+                char vtitle[36] = {};
+                int vp = 0;
+                append_str(vtitle, vp, sizeof(vtitle), (v == 1) ? "ComputiOS (" : "Data Volume (");
+                append_str(vtitle, vp, sizeof(vtitle), root);
+                append_str(vtitle, vp, sizeof(vtitle), ")");
+                cpos::ui::draw_label(s, font, cx + 16, vy, vtitle, pal.text_primary, 13.0f, 1);
 
-                int32_t fw = (int32_t)((used_b * (uint64_t)(bw - 2)) / total_b);
-                if (fw < 1 && used_b > 0) fw = 1;
+                char cap_line[72] = {};
+                int cp = 0;
+                format_bytes(free_b, cap_line, cp, sizeof(cap_line));
+                append_str(cap_line, cp, sizeof(cap_line), " free / ");
+                format_bytes(total_b, cap_line, cp, sizeof(cap_line));
+                int32_t clw = cpos::ui::measure_label(font, cap_line, 12.0f, 1);
+                cpos::ui::draw_label(s, font, cx + cw - clw - 16, vy + 1, cap_line, pal.text_secondary, 12.0f, 1);
+
+                int32_t bx = cx + 16, by = vy + 20, bw = cw - 32, bh = 12;
+                uint32_t trk = dark ? 0x09111Cu : 0xD8E3F0u;
+                cpos::ui::draw_aero_pill(s, bx, by, bw, bh, trk, trk, trk, pal.border, 225, 6);
+                int32_t fw = static_cast<int32_t>((used_b * static_cast<uint64_t>(bw - 2)) / total_b);
+                if (fw < 6 && used_b > 0) fw = 6;
                 if (fw > bw - 2) fw = bw - 2;
-                s.fill_rect(bx + 1, by + 1, fw, bh - 2, pal.accent_primary);
-
-                char cap_line[80] = {};
-                int p = 0;
-                append_str(cap_line, p, sizeof(cap_line), "Used: ");
-                format_bytes(used_b, cap_line, p, sizeof(cap_line));
-                append_str(cap_line, p, sizeof(cap_line), "   |   Free: ");
-                format_bytes(free_b, cap_line, p, sizeof(cap_line));
-                append_str(cap_line, p, sizeof(cap_line), "   |   Total: ");
-                format_bytes(total_b, cap_line, p, sizeof(cap_line));
-                cpos::ui::draw_label(s, font, cx + 16, 134, cap_line, pal.text_primary, 13.0f, 1);
-
-                char meta_line[80] = {};
-                int mp = 0;
-                append_str(meta_line, mp, sizeof(meta_line), "Block Size: ");
-                append_u64(meta_line, mp, sizeof(meta_line), st.block_size);
-                append_str(meta_line, mp, sizeof(meta_line), " B   |   Active Inodes: ");
-                append_u64(meta_line, mp, sizeof(meta_line), st.inode_count);
-                cpos::ui::draw_label(s, font, cx + 16, 158, meta_line, pal.text_secondary, 12.0f, 1);
-            } else {
-                cpos::ui::draw_label(s, font, cx + 16, 112, "Volume statistics unavailable (check SYS_STATFS).",
+                uint32_t fc = (used_b * 10ULL >= total_b * 9ULL) ? pal.danger : pal.accent_primary;
+                cpos::ui::draw_aero_pill(s, bx + 1, by + 1, fw, bh - 2,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, fc, 115), fc,
+                                         cpos::ui::blend_rgb(0x000000u, fc, 60), fc, 250, 5);
+                shown++;
+            }
+            if (shown == 0) {
+                cpos::ui::draw_label(s, font, cx + 16, 110, "No volumes reported by statfs.",
                                      pal.text_secondary, 13.0f, 1);
             }
 
-            cpos::ui::draw_card(s, font, pal, cx, 214, cw, 148, "Hardware Specifications");
+            cpos::ui::draw_card(s, font, pal, cx, 296, cw, 168, "Hardware Specifications");
             cpos::sys::SysInfo si{};
             cpos::sys::sysinfo(&si);
             cpos::sys::FbInfo fb{};
@@ -609,42 +878,46 @@ namespace {
             append_u64(disp_str, dp, sizeof(disp_str), fb.height);
             append_str(disp_str, dp, sizeof(disp_str), " @ 32bpp");
 
-            cpos::ui::draw_label(s, font, cx + 16, 256, "Processor:", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(s, font, cx + 114, 256, g_cpu_brand, pal.text_primary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, cx + 16, 340, "Processor:", pal.text_secondary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, cx + 118, 340, g_cpu_brand, pal.text_primary, 13.0f, 1);
 
-            cpos::ui::draw_label(s, font, cx + 16, 282, "Installed RAM:", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(s, font, cx + 114, 282, ram_str, pal.text_primary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, cx + 16, 368, "Installed RAM:", pal.text_secondary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, cx + 118, 368, ram_str, pal.text_primary, 13.0f, 1);
 
-            cpos::ui::draw_label(s, font, cx + 16, 308, "Display Mode:", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(s, font, cx + 114, 308, disp_str, pal.text_primary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, cx + 16, 396, "Display Mode:", pal.text_secondary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, cx + 118, 396, disp_str, pal.text_primary, 13.0f, 1);
 
-            cpos::ui::draw_button(s, font, pal, cx + cw - 126, 322, 110, 28, "About OS...", false, false);
+            cpos::ui::draw_button(s, font, pal, cx + cw - 144, 422, 128, 30, "About ComputiOS...", false, false);
         } else if (g_tab == Tab::PowerAudio) {
-            cpos::ui::draw_label(s, font, cx, 16, "Audio & Power", pal.text_primary, 17.0f, 2);
-            cpos::ui::draw_label(s, font, cx, 38, "Configure system audio and machine power state.",
+            cpos::ui::draw_label(s, font, cx, 14, "Audio & Power", pal.text_primary, 18.0f, 2);
+            cpos::ui::draw_label(s, font, cx, 37, "Configure system audio output and machine power state.",
                                  pal.text_secondary, 12.0f, 1);
 
-            cpos::ui::draw_card(s, font, pal, cx, 64, cw, 108, "System Audio");
-            cpos::ui::draw_label(s, font, cx + 16, 112,
-                                 g_audio_enabled ? "Status: Enabled" : "Status: Muted",
-                                 pal.text_primary, 14.0f, 1);
-            cpos::ui::draw_button(s, font, pal, cx + 170, 104, 140, 32,
+            cpos::ui::draw_card(s, font, pal, cx, 60, cw, 114, "System Audio");
+            const char* st_lbl = g_audio_enabled ? "Audio Output Enabled" : "Audio Output Muted";
+            uint32_t st_col = g_audio_enabled ? 0x10B981u : 0xF59E0Bu;
+            cpos::ui::draw_aero_pill(s, cx + 16, 118, 10, 10, st_col, st_col, st_col, st_col, 255, 5);
+            cpos::ui::draw_label(s, font, cx + 34, 115, st_lbl, pal.text_primary, 14.0f, 1);
+            cpos::ui::draw_button(s, font, pal, cx + cw - 156, 112, 140, 32,
                                   g_audio_enabled ? "Mute Audio" : "Enable Audio",
                                   false, !g_audio_enabled);
 
-            cpos::ui::draw_card(s, font, pal, cx, 188, cw, 124, "Machine Power Actions");
-            cpos::ui::draw_label(s, font, cx + 16, 228,
-                                 "Save open work in Terminal or File Manager before restarting.",
-                                 pal.text_secondary, 12.0f, 1);
-            cpos::ui::draw_button(s, font, pal, cx + 16, 260, 130, 34, "Restart System", false, false);
-            cpos::ui::draw_button(s, font, pal, cx + 160, 260, 130, 34, "Shut Down", false, true);
+            cpos::ui::draw_card(s, font, pal, cx, 188, cw, 132, "Machine Power Actions");
+            cpos::ui::draw_label(s, font, cx + 16, 232,
+                                 "Save open documents in Text Editor or Terminal before restarting.",
+                                 pal.text_secondary, 12.5f, 1);
+            cpos::ui::draw_button(s, font, pal, cx + 16, 266, 140, 34, "Restart System", false, false);
+
+            cpos::ui::draw_aero_pill(s, cx + 168, 266, 140, 34, 0xF87171u, 0xDC2626u, 0x991B1Bu, 0xFECACAu, 245, 7);
+            int32_t sdw = cpos::ui::measure_label(font, "Shut Down", 14.0f, 2);
+            cpos::ui::draw_shadow_label(s, font, cx + 168 + (140 - sdw) / 2, 275, "Shut Down", 0xFFFFFFu, 14.0f, 2);
         }
 
         // Bottom status bar
         int32_t sy = WIN_H - STATUS_H;
         s.fill_rect(0, sy, WIN_W, STATUS_H, pal.bar_bg);
         s.fill_rect(0, sy, WIN_W, 1, pal.bar_border);
-        cpos::ui::draw_label(s, font, 12, sy + 7, g_status, pal.text_secondary, 12.0f, 1);
+        cpos::ui::draw_label(s, font, 14, sy + 8, g_status, pal.text_secondary, 12.0f, 1);
 
         win.present();
     }
@@ -666,6 +939,7 @@ int main() {
     read_cpu_brand(g_cpu_brand);
     load_audio_cfg();
     load_wallpaper_options();
+    load_avatar_options();
 
     render(win, font);
 
@@ -683,8 +957,8 @@ int main() {
         }
 
         if (msg.type == cpos::sys::MSG_KEY_EVENT) {
-            uint32_t code = (uint32_t)msg.a0;
-            bool pressed  = (msg.a1 == 1);
+            uint32_t code = static_cast<uint32_t>(msg.a0);
+            bool pressed = (msg.a1 == 1);
             if (code == 0x2A || code == 0x36) { g_shift = pressed; continue; }
             if (!pressed || g_focus == InputFocus::None) continue;
 
@@ -706,15 +980,15 @@ int main() {
                 render(win, font);
             }
         } else if (msg.type == cpos::sys::MSG_MOUSE_EVENT && msg.a3 == 1) {
-            int32_t lx = (int32_t)msg.a0;
-            int32_t ly = (int32_t)msg.a1;
+            int32_t lx = static_cast<int32_t>(msg.a0);
+            int32_t ly = static_cast<int32_t>(msg.a1);
             int32_t cx = PANE_X;
             int32_t cw = PANE_W;
 
             if (lx < SIDEBAR_W) {
                 for (int i = 0; i < 4; i++) {
-                    int32_t ny = 68 + i * 36;
-                    if (hit(lx, ly, 8, ny, SIDEBAR_W - 16, 30)) {
+                    int32_t ny = 76 + i * 38;
+                    if (hit(lx, ly, 10, ny, SIDEBAR_W - 20, 32)) {
                         g_tab = static_cast<Tab>(i);
                         g_focus = InputFocus::None;
                         render(win, font);
@@ -727,17 +1001,14 @@ int main() {
             if (g_tab == Tab::Personalization) {
                 if (hit(lx, ly, cx + 14, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H)) {
                     apply_theme(cpos::ui::ThemeMode::Dark, g_accent);
-                } else if (hit(lx, ly, cx + 162, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H)) {
+                } else if (hit(lx, ly, cx + 198, MODE_BTN_Y, MODE_BTN_W, MODE_BTN_H)) {
                     apply_theme(cpos::ui::ThemeMode::Light, g_accent);
-                } else if (hit(lx, ly, cx + 14, WALL_TAB_Y, 142, 26)) {
-                    g_wall_tab = WallTab::Scenes;
-                } else if (hit(lx, ly, cx + 164, WALL_TAB_Y, 104, 26)) {
+                } else if (hit(lx, ly, cx + 14, WALL_TAB_Y, 112, 28)) {
+                    g_wall_tab = WallTab::Pictures;
+                } else if (hit(lx, ly, cx + 134, WALL_TAB_Y, 112, 28)) {
                     g_wall_tab = WallTab::Gradients;
-                } else if (hit(lx, ly, cx + 276, WALL_TAB_Y, 108, 26)) {
-                    g_wall_tab = WallTab::Solid;
                 } else {
                     bool handled = false;
-                    // Accent Color 2x4 grid
                     for (int i = 0; i < 8; i++) {
                         int r = i / 4;
                         int c = i % 4;
@@ -750,35 +1021,45 @@ int main() {
                         }
                     }
 
-                    // Wallpaper tiles
                     if (!handled && ly >= WALL_GRID_Y) {
-                        if (g_wall_tab == WallTab::Scenes || g_wall_tab == WallTab::Gradients) {
-                            const WallOption* list = (g_wall_tab == WallTab::Scenes) ? g_scenes : GRAD_OPTS;
-                            int count = (g_wall_tab == WallTab::Scenes) ? g_scene_count : 6;
+                        if (g_wall_tab == WallTab::Pictures) {
+                            if (g_pic_count <= 2) {
+                                int32_t gap = 12;
+                                int32_t tile_w = (cw - 28 - gap) / 2;
+                                int32_t tile_h = 120;
+                                for (int i = 0; i < g_pic_count; i++) {
+                                    int32_t wx = cx + 14 + i * (tile_w + gap);
+                                    if (hit(lx, ly, wx, WALL_GRID_Y, tile_w, tile_h)) {
+                                        apply_wallpaper(g_pictures[i].value, false);
+                                        break;
+                                    }
+                                }
+                            } else {
+                                int32_t gap = 10;
+                                int32_t tile_w = (cw - 28 - gap * 2) / 3;
+                                int32_t tile_h = 56;
+                                for (int i = 0; i < g_pic_count; i++) {
+                                    int r = i / 3;
+                                    int c = i % 3;
+                                    int32_t wx = cx + 14 + c * (tile_w + gap);
+                                    int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
+                                    if (hit(lx, ly, wx, wy, tile_w, tile_h)) {
+                                        apply_wallpaper(g_pictures[i].value, false);
+                                        break;
+                                    }
+                                }
+                            }
+                        } else {
                             int32_t gap = 10;
                             int32_t tile_w = (cw - 28 - gap * 2) / 3;
-                            int32_t tile_h = 50;
-                            for (int i = 0; i < count; i++) {
+                            int32_t tile_h = 56;
+                            for (int i = 0; i < GRAD_COUNT; i++) {
                                 int r = i / 3;
                                 int c = i % 3;
                                 int32_t wx = cx + 14 + c * (tile_w + gap);
                                 int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
                                 if (hit(lx, ly, wx, wy, tile_w, tile_h)) {
-                                    apply_wallpaper(list[i].value);
-                                    break;
-                                }
-                            }
-                        } else {
-                            int32_t gap = 8;
-                            int32_t tile_w = (cw - 28 - gap * 4) / 5;
-                            int32_t tile_h = 50;
-                            for (int i = 0; i < 10; i++) {
-                                int r = i / 5;
-                                int c = i % 5;
-                                int32_t wx = cx + 14 + c * (tile_w + gap);
-                                int32_t wy = WALL_GRID_Y + r * (tile_h + 8);
-                                if (hit(lx, ly, wx, wy, tile_w, tile_h)) {
-                                    apply_wallpaper(SOLID_OPTS[i].value);
+                                    apply_wallpaper(GRAD_OPTS[i].value, GRAD_OPTS[i].uses_accent);
                                     break;
                                 }
                             }
@@ -787,33 +1068,54 @@ int main() {
                 }
                 render(win, font);
             } else if (g_tab == Tab::Accounts) {
-                if (hit(lx, ly, cx + 120, 152, 180, 28)) {
-                    g_focus = InputFocus::NewPassword;
-                } else if (hit(lx, ly, cx + 310, 152, 118, 28)) {
-                    save_password();
-                } else if (hit(lx, ly, cx + 120, 266, 180, 28)) {
-                    g_focus = InputFocus::NewUsername;
-                } else if (hit(lx, ly, cx + 310, 266, 118, 28)) {
-                    create_user_account();
-                } else {
-                    g_focus = InputFocus::None;
+                int32_t tile_sz = 66;
+                int32_t gap = 14;
+                int32_t grid_w = MAX_AVATARS * tile_sz + (MAX_AVATARS - 1) * gap;
+                int32_t gx = cx + (cw - grid_w) / 2;
+                int32_t gy = 272;
+                bool picked_av = false;
+                for (int i = 0; i < g_avatar_count; i++) {
+                    if (hit(lx, ly, gx + i * (tile_sz + gap), gy, tile_sz, tile_sz)) {
+                        g_selected_avatar = i;
+                        cpos::ui::save_user_avatar(g_active_user, g_avatars[i].path);
+                        int sp = 0;
+                        g_status[0] = '\0';
+                        append_str(g_status, sp, sizeof(g_status), "Updated profile picture: ");
+                        append_str(g_status, sp, sizeof(g_status), g_avatars[i].path);
+                        picked_av = true;
+                        break;
+                    }
+                }
+
+                if (!picked_av) {
+                    if (hit(lx, ly, cx + 194, 166, 188, 30)) {
+                        g_focus = InputFocus::NewPassword;
+                    } else if (hit(lx, ly, cx + 390, 166, 122, 30)) {
+                        save_password();
+                    } else if (hit(lx, ly, cx + 124, 410, 230, 30)) {
+                        g_focus = InputFocus::NewUsername;
+                    } else if (hit(lx, ly, cx + 364, 410, 148, 30)) {
+                        create_user_account();
+                    } else {
+                        g_focus = InputFocus::None;
+                    }
                 }
                 render(win, font);
             } else if (g_tab == Tab::StorageSystem) {
-                if (hit(lx, ly, cx + cw - 126, 322, 110, 28)) {
+                if (hit(lx, ly, cx + cw - 144, 422, 128, 30)) {
                     cpos::sys::spawn("1:/cpos/system/about.elf");
                 }
             } else if (g_tab == Tab::PowerAudio) {
-                if (hit(lx, ly, cx + 170, 104, 140, 32)) {
+                if (hit(lx, ly, cx + cw - 156, 112, 140, 32)) {
                     g_audio_enabled = !g_audio_enabled;
                     save_audio_cfg();
                     cpos::gui::str_copy(g_status,
                                         g_audio_enabled ? "System audio enabled." : "System audio muted.",
                                         sizeof(g_status));
                     render(win, font);
-                } else if (hit(lx, ly, cx + 16, 260, 130, 34)) {
+                } else if (hit(lx, ly, cx + 16, 266, 140, 34)) {
                     cpos::sys::power(cpos::sys::POWER_RESTART);
-                } else if (hit(lx, ly, cx + 160, 260, 130, 34)) {
+                } else if (hit(lx, ly, cx + 168, 266, 140, 34)) {
                     cpos::sys::power(cpos::sys::POWER_SHUTDOWN);
                 }
             }

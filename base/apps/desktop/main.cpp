@@ -3,20 +3,45 @@
 #include <cpos/audio.hpp>
 
 namespace {
-    constexpr int32_t TOP_BAR_H = 34;
-    constexpr int32_t BOTTOM_BAR_H = 48;
+    constexpr int32_t TOP_PILL_Y = 10;
+    constexpr int32_t TOP_PILL_H = 32;
+    constexpr int32_t DOCK_H = 50;
+    constexpr int32_t DOCK_MARGIN_B = 12;
+    constexpr int32_t ORB_R = 25;
     constexpr int32_t TITLE_H = 32;
     constexpr int32_t MAX_WINDOWS = 16;
 
-    constexpr int32_t MENU_X = 6;
-    constexpr int32_t MENU_Y = TOP_BAR_H + 6;
-    constexpr int32_t MENU_W = 280;
-    constexpr int32_t MENU_H = 346;
+    constexpr int32_t DRAWER_W = 308;
+    constexpr int32_t DRAWER_H = 436;
 
-    constexpr int32_t LOGO_BTN_X = 6;
-    constexpr int32_t LOGO_BTN_Y = 3;
-    constexpr int32_t LOGO_BTN_W = 44;
-    constexpr int32_t LOGO_BTN_H = 28;
+    constexpr int32_t HUB_W = 560;
+    constexpr int32_t HUB_H = 404;
+
+    constexpr uint64_t KEY_MOD_SHIFT = 1ULL << 0;
+    constexpr uint64_t KEY_MOD_CAPS  = 1ULL << 1;
+    constexpr uint64_t KEY_MOD_VALID = 1ULL << 7;
+
+    struct AppDef {
+        const char* title;
+        const char* tag;
+        const char* path;
+        uint32_t top_col;
+        uint32_t mid_col;
+        uint32_t bot_col;
+        uint32_t bdr_col;
+        bool default_dock;
+    };
+
+    static constexpr int APP_COUNT = 7;
+    static constexpr AppDef APP_CATALOG[APP_COUNT] = {
+        { "File Manager", "FM", "1:/cpos/fm.elf", 0x6AC0FF, 0x2478CF, 0x18579E, 0xB8E2FF, true },
+        { "Terminal", ">_", "1:/cpos/system/terminal.elf", 0xFFD87A, 0xD49428, 0xA86B14, 0xFFF0C2, true },
+        { "Settings", "SET", "1:/cpos/system/settings.elf", 0x7DE38C, 0x2D9E4D, 0x1D7536, 0xC6F6CE, true },
+        { "Text Editor", "ED",  "1:/cpos/system/editor.elf", 0xC8A8FF, 0x7A4CE0, 0x4E28A8, 0xEAD8FF, true },
+        { "Calculator", "CAL", "1:/cpos/system/calc.elf", 0xFFB088, 0xE06830, 0xA84214, 0xFFE0CC, false },
+        { "System Monitor", "MON", "1:/cpos/system/sysmon.elf", 0x7CF2E8, 0x1DA8A0, 0x106B68, 0xC8FFF8, false },
+        { "About", "i", "1:/cpos/system/about.elf", 0xD8E4F0, 0x7A8E9E, 0x4A5B6B, 0xEEF5FC, false },
+    };
 
     struct ClientWin {
         bool used;
@@ -32,8 +57,12 @@ namespace {
     };
 
     struct DockEntry {
-        const char* label;
+        char label[32];
+        char tag[6];
         const char* launch_path;
+        int catalog_idx;
+        bool pinned;
+        uint32_t top_col, mid_col, bot_col, bdr_col;
         int32_t x;
         int32_t w;
         int count;
@@ -43,12 +72,12 @@ namespace {
         int next_cycle_slot;
     };
 
-    struct BlurBuffers {
-        uint32_t* a = nullptr;
-        uint32_t* b = nullptr;
-        uint64_t bytes = 0;
-        int32_t max_w = 0;
-        int32_t max_h = 0;
+    struct DockLayout {
+        int32_t x, y, w, h;
+        int32_t orb_cx, orb_cy;
+        int32_t sep_x; // -1 if no separator
+        int count;
+        DockEntry entries[MAX_WINDOWS + APP_COUNT];
     };
 
     inline int32_t imin(int32_t a, int32_t b) { return a < b ? a : b; }
@@ -57,55 +86,30 @@ namespace {
         return v < lo ? lo : (v > hi ? hi : v);
     }
 
-    bool ends_with_ci(const char* s, const char* suf) {
-        int sl = cpos::gui::str_len(s), fl = cpos::gui::str_len(suf);
-        if (sl < fl) return false;
-        for (int i = 0; i < fl; i++) {
-            char a = s[sl - fl + i], b = suf[i];
-            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
-            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
-            if (a != b) return false;
-        }
-        return true;
-    }
-
-    void launch_handoff(const char* handoff_file, const char* target, const char* app_elf) {
-        int64_t fd = cpos::sys::open(handoff_file,
-            cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
-        if (fd >= 0) {
-            cpos::sys::write(static_cast<uint64_t>(fd), target,
-                static_cast<uint64_t>(cpos::gui::str_len(target)));
-            cpos::sys::close(static_cast<uint64_t>(fd));
-        }
-        cpos::sys::spawn(app_elf);
-    }
-
-    inline uint32_t pack_rgb(int32_t r, int32_t g, int32_t b) {
-        return ((uint32_t)iclamp(r, 0, 255) << 16) |
-               ((uint32_t)iclamp(g, 0, 255) << 8)  |
-               (uint32_t)iclamp(b, 0, 255);
+    char apply_caps_lock(char ch, bool caps) {
+        if (!caps) return ch;
+        if (ch >= 'a' && ch <= 'z') return static_cast<char>(ch - 'a' + 'A');
+        if (ch >= 'A' && ch <= 'Z') return static_cast<char>(ch - 'A' + 'a');
+        return ch;
     }
 
     inline uint32_t mix_rgb(uint32_t dst, uint32_t src, uint32_t a) {
         if (a == 0) return dst;
         if (a >= 255) return src & 0x00FFFFFFu;
-        uint32_t inv = 255u - a;
-        uint32_t r = (((src >> 16) & 0xFFu) * a + ((dst >> 16) & 0xFFu) * inv + 127u) / 255u;
-        uint32_t g = (((src >> 8)  & 0xFFu) * a + ((dst >> 8)  & 0xFFu) * inv + 127u) / 255u;
-        uint32_t b = (( src        & 0xFFu) * a + ( dst        & 0xFFu) * inv + 127u) / 255u;
-        return (r << 16) | (g << 8) | b;
+        return cpos::ui::blend_rgb(src & 0x00FFFFFFu, dst & 0x00FFFFFFu, (uint8_t)a);
     }
 
     inline uint32_t add_white(uint32_t col, uint32_t a) {
         return mix_rgb(col, 0xFFFFFFu, a);
     }
 
-    inline uint32_t sub_black(uint32_t col, uint32_t a) {
-        return mix_rgb(col, 0x000000u, a);
-    }
-
     bool hit(int32_t mx, int32_t my, int32_t x, int32_t y, int32_t w, int32_t h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
+    }
+
+    bool hit_circle(int32_t mx, int32_t my, int32_t cx, int32_t cy, int32_t r) {
+        int32_t dx = mx - cx, dy = my - cy;
+        return (dx * dx + dy * dy) <= (r * r);
     }
 
     bool rects_overlap(int32_t ax0, int32_t ay0, int32_t ax1, int32_t ay1,
@@ -121,682 +125,199 @@ namespace {
         cy1 = (cv.clip_y1 > 0 && cv.clip_y1 < cv.h) ? cv.clip_y1 : cv.h;
     }
 
-    // Returns 0 = outside rounded rect, 1 = outer border, 2 = inner specular rim, 3 = interior
-    int rounded_pixel_zone(int32_t lx, int32_t ly, int32_t w, int32_t h,
-                           int32_t r, bool round_top, bool round_bot) {
-        if (r > 0) {
-            bool in_top = round_top && (ly < r);
-            bool in_bot = round_bot && (ly >= h - r);
-            bool in_left = (lx < r);
-            bool in_right = (lx >= w - r);
-            if ((in_top || in_bot) && (in_left || in_right)) {
-                int32_t cx = in_left ? (2 * r - 1) : (2 * (w - r) - 1);
-                int32_t cy = in_top  ? (2 * r - 1) : (2 * (h - r) - 1);
-                int32_t dx = (2 * lx) - cx;
-                int32_t dy = (2 * ly) - cy;
-                int32_t d2 = dx * dx + dy * dy;
-                int32_t ro = 2 * r;
-                if (d2 > ro * ro) return 0;
-                int32_t rb = 2 * r - 2;
-                if (d2 > rb * rb) return 1;
-                int32_t ri = 2 * r - 4;
-                if (d2 > ri * ri) return 2;
-                return 3;
-            }
-        }
-        if (lx == 0 || ly == 0 || lx == w - 1 || ly == h - 1) return 1;
-        if (lx == 1 || ly == 1 || lx == w - 2 || ly == h - 2) return 2;
-        return 3;
+    char to_lower_ch(char c) {
+        return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
     }
 
-    bool alloc_blur_buffers(BlurBuffers& bb, int32_t w, int32_t h) {
-        int32_t bw = (w / 2) + 4;
-        int32_t bh = (h / 2) + 4;
-        uint64_t bytes = (uint64_t)bw * (uint64_t)bh * 4ULL;
-        auto* a = static_cast<uint32_t*>(cpos::sys::mmap(bytes));
-        auto* b = static_cast<uint32_t*>(cpos::sys::mmap(bytes));
-        if (!a || !b) {
-            if (a) cpos::sys::munmap(a, bytes);
-            if (b) cpos::sys::munmap(b, bytes);
-            return false;
-        }
-        if (bb.a) cpos::sys::munmap(bb.a, bb.bytes);
-        if (bb.b) cpos::sys::munmap(bb.b, bb.bytes);
-        bb.a = a;
-        bb.b = b;
-        bb.bytes = bytes;
-        bb.max_w = bw;
-        bb.max_h = bh;
-        return true;
-    }
-
-    // Fast half-res 2-pass Gaussian-like frosted glass + 2006 Vista Aero / Liquid Glass chrome
-    void draw_aero_glass(cpos::gui::Surface& cv, BlurBuffers& bb,
-                         int32_t x, int32_t y, int32_t w, int32_t h,
-                         uint32_t tint_col, uint8_t tint_alpha,
-                         int32_t radius, bool round_top, bool round_bot,
-                         bool glossy_split, bool diagonal_sheen, bool has_border) {
-        if (w <= 0 || h <= 0) return;
-
-        int32_t cx0, cy0, cx1, cy1;
-        get_clip_bounds(cv, cx0, cy0, cx1, cy1);
-
-        int32_t rx0 = imax(x, cx0);
-        int32_t ry0 = imax(y, cy0);
-        int32_t rx1 = imin(x + w, cx1);
-        int32_t ry1 = imin(y + h, cy1);
-        int32_t rw = rx1 - rx0;
-        int32_t rh = ry1 - ry0;
-        if (rw <= 0 || rh <= 0) return;
-
-        bool can_blur = (bb.a != nullptr && bb.b != nullptr);
-        int32_t bw = (rw + 1) / 2;
-        int32_t bh = (rh + 1) / 2;
-        if (bw <= 0 || bh <= 0 || bw > bb.max_w || bh > bb.max_h) can_blur = false;
-
-        if (can_blur) {
-            // 1. Downsample 2x into bb.a
-            for (int32_t by = 0; by < bh; by++) {
-                int32_t sy0 = ry0 + by * 2;
-                int32_t sy1 = imin(sy0 + 1, ry1 - 1);
-                const uint32_t* row0 = cv.pixels + (uint64_t)sy0 * cv.stride;
-                const uint32_t* row1 = cv.pixels + (uint64_t)sy1 * cv.stride;
-                uint32_t* dst = bb.a + (uint64_t)by * bw;
-                for (int32_t bx = 0; bx < bw; bx++) {
-                    int32_t sx0 = rx0 + bx * 2;
-                    int32_t sx1 = imin(sx0 + 1, rx1 - 1);
-                    uint32_t p0 = row0[sx0], p1 = row0[sx1];
-                    uint32_t p2 = row1[sx0], p3 = row1[sx1];
-                    uint32_t r = (((p0 >> 16) & 0xFFu) + ((p1 >> 16) & 0xFFu) +
-                                  ((p2 >> 16) & 0xFFu) + ((p3 >> 16) & 0xFFu) + 2u) >> 2;
-                    uint32_t g = (((p0 >> 8)  & 0xFFu) + ((p1 >> 8)  & 0xFFu) +
-                                  ((p2 >> 8)  & 0xFFu) + ((p3 >> 8)  & 0xFFu) + 2u) >> 2;
-                    uint32_t b = (( p0        & 0xFFu) + ( p1        & 0xFFu) +
-                                  ( p2        & 0xFFu) + ( p3        & 0xFFu) + 2u) >> 2;
-                    dst[bx] = (r << 16) | (g << 8) | b;
-                }
-            }
-
-            // 2. Two separable box-blur passes (radius 3 in half-res -> smooth ~12px frost)
-            constexpr int32_t RAD = 3;
-            constexpr uint32_t DIV = (uint32_t)(RAD * 2 + 1);
-            for (int pass = 0; pass < 2; pass++) {
-                // Horizontal: bb.a -> bb.b
-                for (int32_t by = 0; by < bh; by++) {
-                    const uint32_t* src = bb.a + (uint64_t)by * bw;
-                    uint32_t* dst = bb.b + (uint64_t)by * bw;
-                    for (int32_t bx = 0; bx < bw; bx++) {
-                        uint32_t sr = 0, sg = 0, sb = 0;
-                        for (int32_t k = -RAD; k <= RAD; k++) {
-                            uint32_t p = src[iclamp(bx + k, 0, bw - 1)];
-                            sr += (p >> 16) & 0xFFu;
-                            sg += (p >> 8)  & 0xFFu;
-                            sb +=  p        & 0xFFu;
-                        }
-                        dst[bx] = ((sr / DIV) << 16) | ((sg / DIV) << 8) | (sb / DIV);
-                    }
-                }
-                // Vertical: bb.b -> bb.a
-                for (int32_t by = 0; by < bh; by++) {
-                    uint32_t* dst = bb.a + (uint64_t)by * bw;
-                    for (int32_t bx = 0; bx < bw; bx++) {
-                        uint32_t sr = 0, sg = 0, sb = 0;
-                        for (int32_t k = -RAD; k <= RAD; k++) {
-                            uint32_t p = bb.b[(uint64_t)iclamp(by + k, 0, bh - 1) * bw + bx];
-                            sr += (p >> 16) & 0xFFu;
-                            sg += (p >> 8)  & 0xFFu;
-                            sb +=  p        & 0xFFu;
-                        }
-                        dst[bx] = ((sr / DIV) << 16) | ((sg / DIV) << 8) | (sb / DIV);
-                    }
-                }
-            }
-        }
-
-        // 3. Composite blurred backdrop + Aero glass shading + specular rim
-        int32_t half_h = h / 2;
-        if (half_h < 1) half_h = 1;
-
-        for (int32_t py = ry0; py < ry1; py++) {
-            int32_t ly = py - y;
-            uint32_t* drow = cv.pixels + (uint64_t)py * cv.stride;
-
-            int32_t by0 = imin((py - ry0) >> 1, bh - 1);
-            int32_t by1 = imin(by0 + 1, bh - 1);
-            uint32_t fy = ((py - ry0) & 1) ? 128u : 0u;
-            const uint32_t* brow0 = can_blur ? (bb.a + (uint64_t)by0 * bw) : nullptr;
-            const uint32_t* brow1 = can_blur ? (bb.a + (uint64_t)by1 * bw) : nullptr;
-
-            // Precompute vertical gloss factor for this scanline
-            uint32_t top_gloss = 0;
-            uint32_t bot_shade = 0;
-            if (glossy_split) {
-                if (ly < half_h) {
-                    top_gloss = 56u - (uint32_t)((ly * 38) / half_h);
-                } else {
-                    bot_shade = 30u;
-                    int32_t rem = h - 1 - ly;
-                    if (rem < 6) top_gloss = (uint32_t)((6 - rem) * 4);
-                }
-            } else {
-                top_gloss = (ly < h / 3) ? (uint32_t)(28 - (ly * 28) / imax(1, h / 3)) : 0u;
-            }
-
-            for (int32_t px = rx0; px < rx1; px++) {
-                int32_t lx = px - x;
-                int zone = rounded_pixel_zone(lx, ly, w, h, radius, round_top, round_bot);
-                if (zone == 0) continue;
-
-                uint32_t bg = drow[px];
-                if (can_blur) {
-                    int32_t bx0 = imin((px - rx0) >> 1, bw - 1);
-                    int32_t bx1 = imin(bx0 + 1, bw - 1);
-                    uint32_t fx = ((px - rx0) & 1) ? 128u : 0u;
-                    uint32_t t0 = mix_rgb(brow0[bx0], brow0[bx1], fx);
-                    uint32_t t1 = mix_rgb(brow1[bx0], brow1[bx1], fx);
-                    bg = mix_rgb(t0, t1, fy);
-                }
-
-                uint32_t col = mix_rgb(bg, tint_col, tint_alpha);
-
-                if (bot_shade) col = sub_black(col, bot_shade);
-                if (top_gloss) col = add_white(col, top_gloss);
-
-                // Subtle Vista diagonal glass reflection streak (like the website sidebar)
-                if (diagonal_sheen) {
-                    int32_t diag = lx * 2 + ly;
-                    int32_t streak_edge = (w * 2 + h) * 38 / 100;
-                    if (diag < streak_edge) {
-                        uint32_t sa = (uint32_t)(22 - (diag * 14) / imax(1, streak_edge));
-                        col = add_white(col, sa);
-                    }
-                }
-
-                if (has_border) {
-                    if (zone == 1) {
-                        col = sub_black(col, 145u);
-                    } else if (zone == 2) {
-                        uint32_t rim_a = (ly <= 2) ? 125u : ((ly >= h - 3) ? 35u : 65u);
-                        col = add_white(col, rim_a);
-                    }
-                }
-
-                drow[px] = col;
-            }
-        }
-    }
-
-    // Glossy 2006 Aero / Aqua pill button (matches .aero-btn & .aero-btn-primary on the website)
-    void draw_aero_pill(cpos::gui::Surface& cv, int32_t x, int32_t y, int32_t w, int32_t h,
-                        uint32_t top_col, uint32_t mid_col, uint32_t bot_col,
-                        uint32_t border_col, uint8_t alpha, int32_t radius = 5) {
-        if (w <= 0 || h <= 0) return;
-        int32_t cx0, cy0, cx1, cy1;
-        get_clip_bounds(cv, cx0, cy0, cx1, cy1);
-        int32_t rx0 = imax(x, cx0), ry0 = imax(y, cy0);
-        int32_t rx1 = imin(x + w, cx1), ry1 = imin(y + h, cy1);
-        if (rx0 >= rx1 || ry0 >= ry1) return;
-
-        int32_t half_h = imax(1, h / 2);
-        for (int32_t py = ry0; py < ry1; py++) {
-            int32_t ly = py - y;
-            uint32_t* drow = cv.pixels + (uint64_t)py * cv.stride;
-            uint32_t base;
-            if (ly < half_h) {
-                uint8_t t = (uint8_t)((ly * 255) / half_h);
-                base = mix_rgb(top_col, mid_col, t);
-            } else {
-                uint8_t t = (uint8_t)(((ly - half_h) * 255) / imax(1, h - half_h));
-                base = mix_rgb(bot_col, mid_col, t / 2);
-            }
-
-            for (int32_t px = rx0; px < rx1; px++) {
-                int32_t lx = px - x;
-                int zone = rounded_pixel_zone(lx, ly, w, h, radius, true, true);
-                if (zone == 0) continue;
-                uint32_t col = mix_rgb(drow[px], base, alpha);
-                if (zone == 1) {
-                    col = mix_rgb(col, border_col, 190u);
-                } else if (zone == 2) {
-                    col = add_white(col, (ly <= 2) ? 135u : 45u);
-                }
-                drow[px] = col;
-            }
-        }
-    }
-
-    // Soft layered drop shadow for floating Aero windows & menus
-    void draw_soft_shadow(cpos::gui::Surface& cv, int32_t x, int32_t y, int32_t w, int32_t h,
-                          bool strong) {
-        cpos::ui::fill_alpha(cv, x + 2, y + 4, w + 4, h + 4, 0x000000, strong ? 40 : 22);
-        cpos::ui::fill_alpha(cv, x + 4, y + 6, w,     h,     0x000000, strong ? 58 : 34);
-        cpos::ui::fill_alpha(cv, x + 6, y + 8, w - 4, h - 4, 0x000000, strong ? 64 : 38);
-    }
-
-    // Crisp shadowed label for legibility over bright glass or sky
-    void draw_shadow_label(cpos::gui::Surface& cv, cpos::TrueTypeFont* font,
-                           int32_t x, int32_t y, const char* text,
-                           uint32_t fg, float px_size = 15.0f, int32_t fallback_scale = 2) {
-        cpos::ui::draw_label(cv, font, x, y + 1, text, 0x060C14, px_size, fallback_scale);
-        cpos::ui::draw_label(cv, font, x, y,     text, fg,       px_size, fallback_scale);
-    }
-
-    // Clip-aware ARGB (0xAARRGGBB) sprite blitter for BMP icons
-    void blit_argb(cpos::gui::Surface& cv, const uint32_t* pixels,
-                   int32_t sw, int32_t sh, int32_t dx, int32_t dy) {
-        if (!pixels || sw <= 0 || sh <= 0) return;
-        int32_t cx0, cy0, cx1, cy1;
-        get_clip_bounds(cv, cx0, cy0, cx1, cy1);
-
-        int32_t sy0 = imax(0, cy0 - dy);
-        int32_t sy1 = imin(sh, cy1 - dy);
-        int32_t sx0 = imax(0, cx0 - dx);
-        int32_t sx1 = imin(sw, cx1 - dx);
-        if (sx0 >= sx1 || sy0 >= sy1) return;
-
-        for (int32_t sy = sy0; sy < sy1; sy++) {
-            uint32_t* drow = cv.pixels + (uint64_t)(dy + sy) * cv.stride;
-            const uint32_t* srow = pixels + (uint64_t)sy * sw;
-            for (int32_t sx = sx0; sx < sx1; sx++) {
-                uint32_t src = srow[sx];
-                uint32_t a = src >> 24;
-                if (a == 0) continue;
-                int32_t px = dx + sx;
-                if (a == 255) {
-                    drow[px] = src & 0x00FFFFFFu;
-                } else {
-                    drow[px] = mix_rgb(drow[px], src & 0x00FFFFFFu, a);
-                }
-            }
-        }
-    }
-
-    // Procedural fallback 24x24 glossy blue C-orb if cpos-24.bmp isn't found on disk yet
-    void draw_fallback_logo(cpos::gui::Surface& cv, int32_t dx, int32_t dy) {
-        int32_t cx0, cy0, cx1, cy1;
-        get_clip_bounds(cv, cx0, cy0, cx1, cy1);
-        constexpr int32_t S = 24;
-        for (int32_t ly = 0; ly < S; ly++) {
-            int32_t py = dy + ly;
-            if (py < cy0 || py >= cy1) continue;
-            uint32_t* drow = cv.pixels + (uint64_t)py * cv.stride;
-            for (int32_t lx = 0; lx < S; lx++) {
-                int32_t px = dx + lx;
-                if (px < cx0 || px >= cx1) continue;
-                int32_t ox = 2 * lx + 1 - S; // -23..23
-                int32_t oy = 2 * ly + 1 - S;
-                int32_t d2 = ox * ox + oy * oy;
-                if (d2 > 22 * 22) continue;
-
-                // Blue sphere with bright cyan bottom glow matching your Paint.NET icon
-                int32_t gx = ox;
-                int32_t gy = oy - 12;
-                int32_t glow_d2 = gx * gx + gy * gy;
-                uint32_t col = mix_rgb(0x166CE0, 0x0B387C, (uint32_t)iclamp((d2 * 220) / (22 * 22), 0, 220));
-                if (glow_d2 < 20 * 20) {
-                    uint32_t ga = (uint32_t)(((20 * 20 - glow_d2) * 215) / (20 * 20));
-                    col = mix_rgb(col, 0x62F4FF, ga);
-                }
-                // Bold white 'C' ring
-                bool in_c_ring = (d2 >= 7 * 7 && d2 <= 14 * 14);
-                bool in_c_gap  = (ox > 3 && oy >= -5 && oy <= 5);
-                if (in_c_ring && !in_c_gap) {
-                    col = 0xFFFFFFu;
-                }
-                // Soft edge antialiasing
-                uint32_t edge_a = (d2 > 20 * 20) ? 140u : 255u;
-                drow[px] = mix_rgb(drow[px], col, edge_a);
-            }
-        }
-    }
-
-    bool starts_with(const char* s, const char* pre) {
-        if (!s || !pre) return false;
-        for (int i = 0; pre[i]; i++) {
-            if (s[i] != pre[i]) return false;
+    bool ends_with_ci(const char* s, const char* suf) {
+        int sl = cpos::gui::str_len(s), fl = cpos::gui::str_len(suf);
+        if (sl < fl) return false;
+        for (int i = 0; i < fl; i++) {
+            if (to_lower_ch(s[sl - fl + i]) != to_lower_ch(suf[i])) return false;
         }
         return true;
     }
 
-    bool parse_hex6(const char* s, uint32_t& out) {
-        if (!s) return false;
-        uint32_t v = 0;
-        for (int i = 0; i < 6; i++) {
-            char c = s[i];
-            uint32_t d;
-            if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
-            else if (c >= 'a' && c <= 'f') d = static_cast<uint32_t>(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') d = static_cast<uint32_t>(c - 'A' + 10);
-            else return false;
-            v = (v << 4) | d;
+    bool contains_ci(const char* hay, const char* needle) {
+        if (!needle || !needle[0]) return true;
+        if (!hay || !hay[0]) return false;
+        int hl = cpos::gui::str_len(hay);
+        int nl = cpos::gui::str_len(needle);
+        if (nl > hl) return false;
+        for (int i = 0; i <= hl - nl; i++) {
+            bool ok = true;
+            for (int j = 0; j < nl; j++) {
+                if (to_lower_ch(hay[i + j]) != to_lower_ch(needle[j])) { ok = false; break; }
+            }
+            if (ok) return true;
         }
-        out = v;
-        return true;
+        return false;
     }
 
-    void build_wallpaper(uint32_t* wall_buf, int32_t w, int32_t h, int32_t stride,
-                         cpos::ui::ThemeMode mode, const cpos::ui::Palette& pal,
-                         const char* wall_id, const cpos::ui::Bitmap& wall_bmp) {
-        if (wall_bmp.valid()) {
-            int64_t scale_x = ((int64_t)wall_bmp.width  << 16) / imax(1, w);
-            int64_t scale_y = ((int64_t)wall_bmp.height << 16) / imax(1, h);
-            int64_t step = (scale_x < scale_y) ? scale_x : scale_y;
-            int64_t src_w_used = (step * w) >> 16;
-            int64_t src_h_used = (step * h) >> 16;
-            int64_t off_x = ((int64_t)wall_bmp.width  - src_w_used) / 2;
-            int64_t off_y = ((int64_t)wall_bmp.height - src_h_used) / 2;
-
-            for (int32_t y = 0; y < h; y++) {
-                int32_t sy = iclamp((int32_t)(off_y + ((step * y) >> 16)), 0, wall_bmp.height - 1);
-                const uint32_t* srow = wall_bmp.pixels + (uint64_t)sy * wall_bmp.width;
-                uint32_t* drow = wall_buf + (uint64_t)y * stride;
-                for (int32_t x = 0; x < w; x++) {
-                    int32_t sx = iclamp((int32_t)(off_x + ((step * x) >> 16)), 0, wall_bmp.width - 1);
-                    drow[x] = srow[sx] & 0x00FFFFFFu;
-                }
-            }
-            return;
-        }
-
-        if (wall_id && starts_with(wall_id, "solid:")) {
-            uint32_t col = 0x0E1A2Au;
-            parse_hex6(wall_id + 6, col);
-            for (int32_t y = 0; y < h; y++) {
-                uint32_t* row = wall_buf + (uint64_t)y * stride;
-                for (int32_t x = 0; x < w; x++) row[x] = col;
-            }
-            return;
-        }
-
-        if (wall_id && starts_with(wall_id, "grad:")) {
-            uint32_t c0 = 0x2563EBu, c1 = 0x0A1931u;
-            if (parse_hex6(wall_id + 5, c0) && wall_id[11] == ':') {
-                parse_hex6(wall_id + 12, c1);
-            }
-            int32_t diag_max = imax(1, w + h);
-            for (int32_t y = 0; y < h; y++) {
-                uint32_t* row = wall_buf + (uint64_t)y * stride;
-                for (int32_t x = 0; x < w; x++) {
-                    uint32_t t = (uint32_t)(((x / 2 + y) * 255) / imax(1, w / 2 + h));
-                    uint32_t col = mix_rgb(c0, c1, t > 255u ? 255u : t);
-                    int32_t sheen = (x + y) - (diag_max * 35 / 100);
-                    if (sheen < 0) sheen = -sheen;
-                    int32_t span = imax(1, diag_max / 3);
-                    if (sheen < span) {
-                        uint32_t a = (uint32_t)(((span - sheen) * 32) / span);
-                        col = add_white(col, a);
-                    }
-                    row[x] = col;
-                }
-            }
-            return;
-        }
-
-        bool light = (mode == cpos::ui::ThemeMode::Light);
-
-        // Preset: Aurora Glass (Vista-inspired teal/emerald/indigo glow)
-        if (wall_id && cpos::gui::str_eq(wall_id, "preset:aurora")) {
-            uint32_t c_top = light ? 0x1A6B8Au : 0x061322u;
-            uint32_t c_mid = light ? 0x3CB8A8u : 0x0D3D4Eu;
-            uint32_t c_bot = light ? 0x1E4E7Au : 0x040B14u;
-            uint32_t glow1 = light ? 0xA4FFF0u : 0x2CE6B8u;
-            uint32_t glow2 = light ? 0x80C8FFu : 0x2E7CF5u;
-
-            for (int32_t y = 0; y < h; y++) {
-                uint32_t* row = wall_buf + (uint64_t)y * stride;
-                int32_t ty = (y * 255) / imax(1, h);
-                uint32_t base = (ty < 128) ? mix_rgb(c_top, c_mid, (uint32_t)(ty * 2))
-                                           : mix_rgb(c_mid, c_bot, (uint32_t)((ty - 128) * 2));
-                for (int32_t x = 0; x < w; x++) {
-                    int32_t band1 = (h * 42) / 100 + ((x * 22) / imax(1, w)) - ((x * x) / imax(1, w * 4));
-                    int32_t d1 = y - band1;
-                    if (d1 < 0) d1 = -d1;
-                    uint32_t col = base;
-                    int32_t span1 = imax(1, h / 3);
-                    if (d1 < span1) {
-                        uint32_t a = (uint32_t)(((span1 - d1) * 140) / span1);
-                        col = mix_rgb(col, glow1, (a * a) / 255u);
-                    }
-                    int32_t band2 = (h * 64) / 100 - ((x * 28) / imax(1, w));
-                    int32_t d2 = y - band2;
-                    if (d2 < 0) d2 = -d2;
-                    int32_t span2 = imax(1, h / 3);
-                    if (d2 < span2) {
-                        uint32_t a = (uint32_t)(((span2 - d2) * 125) / span2);
-                        col = mix_rgb(col, glow2, (a * a) / 255u);
-                    }
-                    row[x] = col;
-                }
-            }
-            return;
-        }
-
-        // Preset: Midnight Accent (clean diagonal slate harmonized with active accent)
-        if (wall_id && cpos::gui::str_eq(wall_id, "preset:midnight")) {
-            uint32_t c0 = light ? mix_rgb(0xE8F1FAu, pal.accent_primary, 55u)
-                                : mix_rgb(0x0B1420u, pal.accent_primary, 75u);
-            uint32_t c1 = light ? mix_rgb(0xB8D0E8u, pal.accent_primary, 95u)
-                                : mix_rgb(0x060A10u, pal.accent_primary, 30u);
-            uint32_t hi = mix_rgb(pal.accent_primary, 0xFFFFFFu, 110u);
-            int32_t diag_max = imax(1, w + h);
-            for (int32_t y = 0; y < h; y++) {
-                uint32_t* row = wall_buf + (uint64_t)y * stride;
-                for (int32_t x = 0; x < w; x++) {
-                    uint32_t t = (uint32_t)(((x + y) * 255) / diag_max);
-                    uint32_t col = mix_rgb(c0, c1, t);
-                    int32_t sheen = (x * 2 + y) - (w * 7 / 10);
-                    if (sheen < 0) sheen = -sheen;
-                    int32_t sspan = imax(1, w / 2);
-                    if (sheen < sspan) {
-                        uint32_t a = (uint32_t)(((sspan - sheen) * (light ? 75 : 55)) / sspan);
-                        col = mix_rgb(col, hi, a);
-                    }
-                    row[x] = col;
-                }
-            }
-            return;
-        }
-
-        // Preset: Dusk Horizon (warm amber/violet sunset gradient)
-        if (wall_id && cpos::gui::str_eq(wall_id, "preset:sunset")) {
-            uint32_t c_top = light ? 0x4A6FA5u : 0x1C1838u;
-            uint32_t c_mid = light ? 0xD47A7Au : 0x7A3252u;
-            uint32_t c_hor = light ? 0xFFD498u : 0xE68A4Au;
-            uint32_t c_bot = light ? 0x3A3852u : 0x100E1Au;
-            int32_t hy = (h * 62) / 100;
-            for (int32_t y = 0; y < h; y++) {
-                uint32_t* row = wall_buf + (uint64_t)y * stride;
-                uint32_t col;
-                if (y < hy) {
-                    int32_t t = (y * 255) / imax(1, hy);
-                    col = (t < 140) ? mix_rgb(c_top, c_mid, (uint32_t)((t * 255) / 140))
-                                    : mix_rgb(c_mid, c_hor, (uint32_t)(((t - 140) * 255) / 115));
-                } else {
-                    int32_t t = ((y - hy) * 255) / imax(1, h - hy);
-                    col = mix_rgb(mix_rgb(c_hor, c_bot, 110u), c_bot, (uint32_t)t);
-                }
-                for (int32_t x = 0; x < w; x++) row[x] = col;
-            }
-            return;
-        }
-
-        // Default procedural Twilight Lake scene (preset:twilight or BMP fallback)
-        int32_t horizon_y = (h * 52) / 100;
-        int32_t sun_x = (w * 49) / 100;
-        int32_t sun_y = horizon_y - (h * 3) / 100;
-
-        uint32_t sky_top   = light ? 0x5B92CA : 0x3D5570;
-        uint32_t sky_mid   = light ? 0xA8C8E6 : 0x7A90A6;
-        uint32_t sky_hor   = light ? 0xDCE8F2 : 0xB8C1C9;
-        uint32_t sun_col   = light ? 0xFFF2D6 : 0xF5C98B;
-        uint32_t tree_col  = light ? 0x1D2D38 : 0x0E161E;
-        uint32_t water_top = light ? 0x4E7699 : 0x243445;
-        uint32_t water_mid = light ? 0x2C4C6B : 0x131D29;
-        uint32_t water_bot = light ? 0x1A3147 : 0x0A1018;
-
-        for (int32_t y = 0; y < h; y++) {
-            uint32_t* row = wall_buf + (uint64_t)y * stride;
-            uint32_t base_col;
-            if (y < horizon_y) {
-                int32_t t = (y * 255) / imax(1, horizon_y);
-                if (t < 150) {
-                    base_col = mix_rgb(sky_top, sky_mid, (uint32_t)((t * 255) / 150));
-                } else {
-                    base_col = mix_rgb(sky_mid, sky_hor, (uint32_t)(((t - 150) * 255) / 105));
-                }
-            } else {
-                int32_t rel = y - horizon_y;
-                int32_t span = imax(1, h - horizon_y);
-                int32_t t = (rel * 255) / span;
-                if (t < 110) {
-                    base_col = mix_rgb(water_top, water_mid, (uint32_t)((t * 255) / 110));
-                } else {
-                    base_col = mix_rgb(water_mid, water_bot, (uint32_t)(((t - 110) * 255) / 145));
-                }
-            }
-
-            for (int32_t x = 0; x < w; x++) {
-                uint32_t col = base_col;
-                int32_t dx = (x - sun_x);
-                if (y < horizon_y) {
-                    int32_t dy = (y - sun_y) * 2;
-                    int32_t r2 = (dx * dx) / 256 + (dy * dy) / 256;
-                    int32_t max_r2 = ((w * w) / 9) / 256;
-                    if (max_r2 > 1 && r2 < max_r2) {
-                        uint32_t ga = (uint32_t)(((max_r2 - r2) * (light ? 85 : 115)) / max_r2);
-                        col = mix_rgb(col, sun_col, (ga * ga) / 255u);
-                    }
-                } else {
-                    int32_t wy = y - horizon_y;
-                    int32_t spread = 35 + wy / 2;
-                    int32_t adx = dx < 0 ? -dx : dx;
-                    if (adx < spread && wy < (h - horizon_y) * 2 / 3) {
-                        uint32_t x_fall = (uint32_t)(((spread - adx) * 255) / spread);
-                        uint32_t y_fall = (uint32_t)(255 - (wy * 255) / imax(1, (h - horizon_y) * 2 / 3));
-                        uint32_t ripple = ((y & 3) == 0) ? 185u : 255u;
-                        uint32_t ga = (x_fall * y_fall * ripple) / (255u * 255u * 3u);
-                        col = mix_rgb(col, sun_col, ga);
-                    }
-                }
-
-                int32_t hash = ((x * 37) ^ (x >> 2) * 17) & 7;
-                int32_t island_boost = (x > (w * 58) / 100) ? (12 + ((x * 13) & 11)) :
-                                       (x < (w * 26) / 100) ? (6 + ((x * 7) & 5)) : 4;
-                int32_t tree_h = island_boost + (hash / 2);
-                if (y >= horizon_y - tree_h && y <= horizon_y + 2) {
-                    col = tree_col;
-                } else if (y > horizon_y + 2 && y < horizon_y + tree_h + 10) {
-                    uint32_t ref_a = (uint32_t)(((horizon_y + tree_h + 10 - y) * 120) / imax(1, tree_h + 8));
-                    col = mix_rgb(col, tree_col, ref_a);
-                }
-                row[x] = col;
-            }
-        }
+    void str_append(char* dst, int& p, int cap, const char* s) {
+        while (*s && p < cap - 1) dst[p++] = *s++;
+        dst[p] = '\0';
     }
 
-    void draw_wallpaper(cpos::gui::Surface& cv, const uint32_t* wall_buf) {
-        int32_t x0, y0, x1, y1;
-        get_clip_bounds(cv, x0, y0, x1, y1);
-        int32_t count = x1 - x0;
-        if (count <= 0 || y0 >= y1) return;
-
-        for (int32_t y = y0; y < y1; y++) {
-            uint64_t off = (uint64_t)y * cv.stride + x0;
-            uint32_t* dst = cv.pixels + off;
-            const uint32_t* src = wall_buf + off;
-            uint64_t n = (uint64_t)count;
-            asm volatile("rep movsl" : "+D"(dst), "+S"(src), "+c"(n) :: "memory");
-        }
+    void u32_append(char* dst, int& p, int cap, uint32_t v, bool pad2) {
+        char tmp[12];
+        int len = 0;
+        if (v == 0) tmp[len++] = '0';
+        else { while (v > 0) { tmp[len++] = (char)('0' + (v % 10)); v /= 10; } }
+        if (pad2 && len < 2 && p < cap - 1) dst[p++] = '0';
+        for (int i = len - 1; i >= 0 && p < cap - 1; i--) dst[p++] = tmp[i];
+        dst[p] = '\0';
     }
 
-    int build_dock_entries(const ClientWin wins[], int max_wins,
+    void format_month_year(int year, int month, char* out, int cap) {
+        static constexpr const char* MON[12] = {
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December"
+        };
+        int p = 0;
+        out[0] = '\0';
+        str_append(out, p, cap, MON[iclamp(month, 1, 12) - 1]);
+        str_append(out, p, cap, " ");
+        u32_append(out, p, cap, (uint32_t)year, false);
+    }
+
+    void launch_handoff(const char* handoff_file, const char* target, const char* app_elf) {
+        int64_t fd = cpos::sys::open(handoff_file,
+            cpos::sys::O_WRITE | cpos::sys::O_CREATE | cpos::sys::O_TRUNC);
+        if (fd >= 0) {
+            cpos::sys::write((uint64_t)fd, target, (uint64_t)cpos::gui::str_len(target));
+            cpos::sys::close((uint64_t)fd);
+        }
+        cpos::sys::spawn(app_elf);
+    }
+
+    int find_catalog_by_title(const char* title) {
+        for (int i = 0; i < APP_COUNT; i++) {
+            if (cpos::gui::str_eq(APP_CATALOG[i].title, title)) return i;
+        }
+        return -1;
+    }
+
+    void build_dock_layout(const ClientWin wins[], int max_wins,
                            const int z_order[], int z_count,
-                           DockEntry* out, int max_out) {
-        int n = 0;
-        int32_t cur_x = 12;
+                           const bool dock_pinned[APP_COUNT],
+                           int32_t screen_w, int32_t screen_h,
+                           DockLayout& dl) {
+        dl.count = 0;
+        dl.sep_x = -1;
+        dl.h = DOCK_H;
+        dl.y = screen_h - DOCK_H - DOCK_MARGIN_B;
 
-        auto add_entry = [&](const char* label, const char* launch_path) {
-            if (n >= max_out) return;
-            DockEntry& e = out[n];
-            e.label = label;
-            e.launch_path = launch_path;
-            e.x = cur_x;
-            e.w = 158;
+        int top_slot = -1;
+        for (int zi = z_count - 1; zi >= 0; zi--) {
+            int s = z_order[zi];
+            if (wins[s].used && !wins[s].minimized) {
+                top_slot = s;
+                break;
+            }
+        }
+
+        auto populate_entry = [&](DockEntry& e, const char* label, const char* tag,
+                                  const char* path, int cat_idx, bool pinned,
+                                  uint32_t c0, uint32_t c1, uint32_t c2, uint32_t cb) {
+            cpos::gui::str_copy(e.label, label, sizeof(e.label));
+            cpos::gui::str_copy(e.tag, tag, sizeof(e.tag));
+            e.launch_path = path;
+            e.catalog_idx = cat_idx;
+            e.pinned = pinned;
+            e.top_col = c0; e.mid_col = c1; e.bot_col = c2; e.bdr_col = cb;
+            e.w = 40;
             e.count = 0;
             e.any_focused = false;
             e.any_visible = false;
             e.first_slot = -1;
             e.next_cycle_slot = -1;
 
-            int top_slot = -1;
-            for (int zi = z_count - 1; zi >= 0; zi--) {
-                int s = z_order[zi];
-                if (wins[s].used && !wins[s].minimized) {
-                    top_slot = s;
-                    break;
-                }
-            }
             bool found_top = false;
-
             for (int i = 0; i < max_wins; i++) {
-                if (!wins[i].used) continue;
-                if (!cpos::gui::str_eq(wins[i].title, label)) continue;
+                if (!wins[i].used || !cpos::gui::str_eq(wins[i].title, label)) continue;
                 if (e.first_slot < 0) e.first_slot = i;
                 e.count++;
                 if (!wins[i].minimized) e.any_visible = true;
                 if (i == top_slot) e.any_focused = true;
             }
-
             for (int zi = z_count - 1; zi >= 0; zi--) {
                 int s = z_order[zi];
                 if (wins[s].used && cpos::gui::str_eq(wins[s].title, label)) {
-                    if (found_top) {
-                        e.next_cycle_slot = s;
-                        break;
-                    }
+                    if (found_top) { e.next_cycle_slot = s; break; }
                     if (s == top_slot) found_top = true;
                 }
             }
             if (e.next_cycle_slot < 0) e.next_cycle_slot = e.first_slot;
-
-            cur_x += e.w + 8;
-            n++;
         };
 
-        add_entry("File Manager", "1:/cpos/fm.elf");
-        add_entry("Terminal", "1:/cpos/system/terminal.elf");
-        add_entry("Settings", "1:/cpos/system/settings.elf");
+        int pinned_count = 0;
+        for (int i = 0; i < APP_COUNT; i++) {
+            if (!dock_pinned[i]) continue;
+            const AppDef& a = APP_CATALOG[i];
+            populate_entry(dl.entries[dl.count++], a.title, a.tag, a.path, i, true,
+                           a.top_col, a.mid_col, a.bot_col, a.bdr_col);
+            pinned_count++;
+        }
 
+        int unpinned_count = 0;
         for (int i = 0; i < max_wins; i++) {
             if (!wins[i].used) continue;
-            if (cpos::gui::str_eq(wins[i].title, "File Manager") ||
-                cpos::gui::str_eq(wins[i].title, "Terminal") ||
-                cpos::gui::str_eq(wins[i].title, "Settings")) {
-                continue;
-            }
             bool already = false;
-            for (int k = 0; k < n; k++) {
-                if (cpos::gui::str_eq(out[k].label, wins[i].title)) {
+            for (int k = 0; k < dl.count; k++) {
+                if (cpos::gui::str_eq(dl.entries[k].label, wins[i].title)) {
                     already = true;
                     break;
                 }
             }
-            if (!already) {
-                add_entry(wins[i].title, nullptr);
+            if (already) continue;
+
+            int ci = find_catalog_by_title(wins[i].title);
+            if (ci >= 0) {
+                const AppDef& a = APP_CATALOG[ci];
+                populate_entry(dl.entries[dl.count++], a.title, a.tag, a.path, ci, false,
+                               a.top_col, a.mid_col, a.bot_col, a.bdr_col);
+            } else {
+                char tag[4] = { wins[i].title[0] ? wins[i].title[0] : 'A',
+                                wins[i].title[1] ? wins[i].title[1] : '\0', '\0', '\0' };
+                populate_entry(dl.entries[dl.count++], wins[i].title, tag, nullptr, -1, false,
+                               0x93C5FD, 0x3B82F6, 0x1D4ED8, 0xDBEAFE);
             }
+            unpinned_count++;
         }
 
-        return n;
+        constexpr int32_t LEFT_PAD = 60;
+        constexpr int32_t ITEM_W = 40;
+        constexpr int32_t ITEM_GAP = 8;
+        constexpr int32_t SEP_W = 14;
+        constexpr int32_t RIGHT_PAD = 16;
+
+        int32_t content_w = 0;
+        if (dl.count > 0) {
+            content_w = dl.count * ITEM_W + (dl.count - 1) * ITEM_GAP;
+            if (pinned_count > 0 && unpinned_count > 0) content_w += SEP_W;
+        }
+        dl.w = imax(104, LEFT_PAD + content_w + RIGHT_PAD);
+        dl.x = (screen_w - dl.w) / 2;
+        dl.orb_cx = dl.x + ORB_R;
+        dl.orb_cy = dl.y + ORB_R;
+
+        int32_t cur_x = dl.x + LEFT_PAD;
+        for (int i = 0; i < dl.count; i++) {
+            if (i == pinned_count && pinned_count > 0 && unpinned_count > 0) {
+                dl.sep_x = cur_x + 2;
+                cur_x += SEP_W;
+            }
+            dl.entries[i].x = cur_x;
+            cur_x += ITEM_W + ITEM_GAP;
+        }
     }
 
     void blit_surface_rounded(cpos::gui::Surface& dst, const uint32_t* src,
                               int32_t dx, int32_t dy, int32_t sw, int32_t sh,
                               int32_t title_h, int32_t radius) {
-        int32_t min_x = (dst.clip_x0 > 0) ? dst.clip_x0 : 0;
-        int32_t max_x = (dst.clip_x1 > 0 && dst.clip_x1 < dst.w) ? dst.clip_x1 : dst.w;
-        int32_t min_y = (dst.clip_y0 > TOP_BAR_H) ? dst.clip_y0 : TOP_BAR_H;
-        int32_t max_y = (dst.clip_y1 > 0 && dst.clip_y1 < dst.h - BOTTOM_BAR_H)
-                        ? dst.clip_y1 : (dst.h - BOTTOM_BAR_H);
+        int32_t min_x, min_y, max_x, max_y;
+        get_clip_bounds(dst, min_x, min_y, max_x, max_y);
 
         int32_t sy0 = (dy < min_y) ? (min_y - dy) : 0;
         int32_t sy1 = (dy + sh > max_y) ? (max_y - dy) : sh;
@@ -822,7 +343,7 @@ namespace {
                     int32_t sx = sx0 + i;
                     if (sx >= radius && sx < sw - radius) {
                         drow[i] = srow[i];
-                    } else if (rounded_pixel_zone(sx + 2, ly, fw, fh, radius, true, true) >= 3) {
+                    } else if (cpos::ui::rounded_pixel_zone(sx + 2, ly, fw, fh, radius, true, true) >= 3) {
                         drow[i] = srow[i];
                     }
                 }
@@ -830,8 +351,6 @@ namespace {
         }
     }
 
-    // Draws one continuous 2px Aero border (outer dark rim + inner specular highlight)
-    // around the full window (titlebar + client area) with matching top & bottom corners.
     void draw_window_frame_border(cpos::gui::Surface& cv,
                                   int32_t fx, int32_t fy, int32_t fw, int32_t fh,
                                   int32_t radius, bool focused, uint32_t accent_col) {
@@ -845,7 +364,7 @@ namespace {
         uint32_t side_inner_a = focused ? 120u : 60u;
 
         auto paint_px = [&](uint32_t* drow, int32_t px, int32_t lx, int32_t ly) {
-            int zone = rounded_pixel_zone(lx, ly, fw, fh, radius, true, true);
+            int zone = cpos::ui::rounded_pixel_zone(lx, ly, fw, fh, radius, true, true);
             if (zone == 1) {
                 drow[px] = mix_rgb(drow[px], 0x050A12u, 215u);
             } else if (zone == 2) {
@@ -866,7 +385,6 @@ namespace {
                     paint_px(drow, px, px - fx, ly);
                 }
             } else {
-                // Fast path for middle rows: only touch the 2px left and 2px right rails
                 int32_t edge_xs[4] = { fx, fx + 1, fx + fw - 2, fx + fw - 1 };
                 for (int e = 0; e < 4; e++) {
                     int32_t px = edge_xs[e];
@@ -893,13 +411,6 @@ namespace {
         }
     }
 
-    constexpr int32_t CAL_W = 292;
-    constexpr int32_t CAL_H = 316;
-
-    constexpr int32_t VOL_BTN_W  = 34;
-    constexpr int32_t VOL_FLY_W  = 264;
-    constexpr int32_t VOL_FLY_H  = 134;
-
     enum VolIconIdx : int {
         VOL_ICON_NONE = 0,
         VOL_ICON_MUTE = 1,
@@ -911,7 +422,7 @@ namespace {
 
     struct AudioState {
         bool online = false;
-        bool muted  = false;
+        bool muted = false;
         int32_t volume = 67;
         int64_t service_pid = -1;
         int missed_pings = 0;
@@ -925,9 +436,9 @@ namespace {
         return VOL_ICON_HIGH;
     }
 
-    // Fallback 20x20 glyph if a vol-*.bmp hasn't been added to the disk image yet
-    void draw_fallback_vol_icon(cpos::gui::Surface& cv, int idx, int32_t dx, int32_t dy) {
-        uint32_t spk = (idx == VOL_ICON_NONE) ? 0x8A99A8u : 0xF2F7FCu;
+    void draw_fallback_vol_icon(cpos::gui::Surface& cv, int idx, int32_t dx, int32_t dy, bool dark_glyph) {
+        uint32_t spk = (idx == VOL_ICON_NONE) ? 0x8A99A8u : (dark_glyph ? 0x1E293Bu : 0xF2F7FCu);
+        uint32_t wav = dark_glyph ? 0x0284C7u : 0xD8F2FFu;
         cv.fill_rect(dx + 2, dy + 7, 4, 6, spk);
         cv.fill_rect(dx + 6, dy + 5, 2, 10, spk);
         cv.fill_rect(dx + 8, dy + 3, 2, 14, spk);
@@ -942,9 +453,9 @@ namespace {
                 cv.fill_rect(dx + 17 - i, dy + 7 + i, 2, 2, 0xFF4D4Du);
             }
         } else {
-            if (idx >= VOL_ICON_LOW)  cv.fill_rect(dx + 12, dy + 8, 2, 4, 0xD8F2FFu);
-            if (idx >= VOL_ICON_MID)  cv.fill_rect(dx + 15, dy + 6, 2, 8, 0xD8F2FFu);
-            if (idx >= VOL_ICON_HIGH) cv.fill_rect(dx + 18, dy + 4, 2, 12, 0xD8F2FFu);
+            if (idx >= VOL_ICON_LOW)  cv.fill_rect(dx + 12, dy + 8, 2, 4, wav);
+            if (idx >= VOL_ICON_MID)  cv.fill_rect(dx + 15, dy + 6, 2, 8, wav);
+            if (idx >= VOL_ICON_HIGH) cv.fill_rect(dx + 18, dy + 4, 2, 12, wav);
         }
     }
 
@@ -1000,117 +511,24 @@ namespace {
         }
     }
 
-    void str_append(char* dst, int& p, int cap, const char* s) {
-        while (*s && p < cap - 1) dst[p++] = *s++;
-        dst[p] = '\0';
-    }
-
-    void u32_append(char* dst, int& p, int cap, uint32_t v, bool pad2) {
-        char tmp[12];
-        int len = 0;
-        if (v == 0) tmp[len++] = '0';
-        else { while (v > 0) { tmp[len++] = (char)('0' + (v % 10)); v /= 10; } }
-        if (pad2 && len < 2 && p < cap - 1) dst[p++] = '0';
-        for (int i = len - 1; i >= 0 && p < cap - 1; i--) dst[p++] = tmp[i];
-        dst[p] = '\0';
-    }
-
-    int cal_days_in_month(int y, int m) {
-        static constexpr int D[12] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
-        if (m < 1 || m > 12) return 30;
-        if (m == 2) {
-            bool leap = ((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0);
-            return leap ? 29 : 28;
-        }
-        return D[m - 1];
-    }
-
-    // Sakamoto's algorithm: 0 = Sun .. 6 = Sat
-    int cal_day_of_week(int y, int m, int d) {
-        static constexpr int T[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
-        if (m < 3) y -= 1;
-        return (y + y / 4 - y / 100 + y / 400 + T[m - 1] + d) % 7;
-    }
-
-    void format_time_only(const cpos::sys::RtcTime& loc, bool use_24h, bool show_sec,
-                          char* out, int cap) {
-        int p = 0;
-        out[0] = '\0';
-        if (use_24h) {
-            u32_append(out, p, cap, loc.hour, true);
-            str_append(out, p, cap, ":");
-            u32_append(out, p, cap, loc.minute, true);
-            if (show_sec) {
-                str_append(out, p, cap, ":");
-                u32_append(out, p, cap, loc.second, true);
-            }
-        } else {
-            uint32_t hr = loc.hour % 12;
-            if (hr == 0) hr = 12;
-            u32_append(out, p, cap, hr, false);
-            str_append(out, p, cap, ":");
-            u32_append(out, p, cap, loc.minute, true);
-            if (show_sec) {
-                str_append(out, p, cap, ":");
-                u32_append(out, p, cap, loc.second, true);
-            }
-            str_append(out, p, cap, (loc.hour >= 12) ? " PM" : " AM");
-        }
-    }
-
-    void format_long_date(const cpos::sys::RtcTime& loc, char* out, int cap) {
-        static constexpr const char* DOW[7] = {
-            "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
-        };
-        static constexpr const char* MON[12] = {
-            "January", "February", "March", "April", "May", "June",
-            "July", "August", "September", "October", "November", "December"
-        };
-        int dow = cal_day_of_week((int)loc.year, (int)loc.month, (int)loc.day);
-        int mon = iclamp((int)loc.month, 1, 12) - 1;
-        int p = 0;
-        out[0] = '\0';
-        str_append(out, p, cap, DOW[dow]);
-        str_append(out, p, cap, ", ");
-        str_append(out, p, cap, MON[mon]);
-        str_append(out, p, cap, " ");
-        u32_append(out, p, cap, loc.day, false);
-        str_append(out, p, cap, ", ");
-        u32_append(out, p, cap, loc.year, false);
-    }
-
-    void format_month_year(int year, int month, char* out, int cap) {
-        static constexpr const char* MON[12] = {
-            "January", "February", "March", "April", "May", "June",
-            "July", "August", "September", "October", "November", "December"
-        };
-        int p = 0;
-        out[0] = '\0';
-        str_append(out, p, cap, MON[iclamp(month, 1, 12) - 1]);
-        str_append(out, p, cap, " ");
-        u32_append(out, p, cap, (uint32_t)year, false);
-    }
-
     void audio_play_ding(AudioState& a) {
         if (!a.online || a.muted || a.volume <= 0) return;
         if (a.service_pid <= 0) a.service_pid = lookup_audio_pid();
         if (a.service_pid <= 0) { a.online = false; return; }
 
-        // Crisp two-note Aero confirmation blip (G5 -> C6, ~140ms total)
         cpos::sys::IpcMessage m1{};
         m1.type = audio::MSG_TONE;
-        m1.a0 = 784; // Hz
-        m1.a1 = 50;  // ms
+        m1.a0 = 784;
+        m1.a1 = 50;
         if (cpos::sys::ipc_send((uint32_t)a.service_pid, &m1) < 0) {
             a.online = false;
             a.service_pid = -1;
             return;
         }
-
         cpos::sys::IpcMessage m2{};
         m2.type = audio::MSG_TONE;
-        m2.a0 = 1047; // Hz
-        m2.a1 = 90; // ms
+        m2.a0 = 1047;
+        m2.a1 = 90;
         cpos::sys::ipc_send((uint32_t)a.service_pid, &m2);
     }
 }
@@ -1128,8 +546,8 @@ int main() {
     auto* wall_buf = static_cast<uint32_t*>(cpos::sys::mmap(back_bytes));
     if (!back || !wall_buf) return 1;
 
-    BlurBuffers blur{};
-    alloc_blur_buffers(blur, (int32_t)info.width, (int32_t)info.height);
+    cpos::ui::BlurBuffers blur{};
+    cpos::ui::alloc_blur_buffers(blur, (int32_t)info.width, (int32_t)info.height);
 
     cpos::gui::Surface cv{ back, (int32_t)info.width, (int32_t)info.height, stride };
 
@@ -1141,9 +559,6 @@ int main() {
     cpos::ui::AccentColor accent = cpos::ui::AccentColor::Blue;
     cpos::ui::load_appearance(&mode, &accent);
     cpos::ui::Palette pal = cpos::ui::make_palette(mode, accent);
-
-    cpos::ui::Bitmap logo_img{};
-    cpos::ui::load_bmp("1:/cpos/icons/cpos-24.bmp", &logo_img);
 
     static constexpr const char* VOL_ICON_PATHS[VOL_ICON_COUNT] = {
         "1:/cpos/icons/vol-none.bmp",
@@ -1166,7 +581,7 @@ int main() {
         if (wall_path[0] && wall_path[1] == ':' && wall_path[2] == '/') {
             cpos::ui::load_bmp(wall_path, &wall_bmp);
         }
-        build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
+        cpos::ui::build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
     };
     load_current_wallpaper();
 
@@ -1174,10 +589,18 @@ int main() {
     bool use_24h = false;
     cpos::ui::load_time_config(&tz_minutes, &use_24h);
 
-    char active_user[32];
+    char active_user[32] = {};
     cpos::gui::get_active_user(active_user, sizeof(active_user));
+    if (!active_user[0]) cpos::gui::str_copy(active_user, "User", sizeof(active_user));
 
-    char desktop_dir[128];
+    cpos::ui::Bitmap user_avatar{};
+    {
+        char av_path[128] = {};
+        cpos::ui::load_user_avatar(active_user, av_path, sizeof(av_path));
+        cpos::ui::load_bmp(av_path, &user_avatar);
+    }
+
+    char desktop_dir[128] = {};
     cpos::gui::get_user_home(desktop_dir, sizeof(desktop_dir));
     int dlen = cpos::gui::str_len(desktop_dir);
     cpos::gui::str_copy(desktop_dir + dlen, "/desktop", (int)sizeof(desktop_dir) - dlen);
@@ -1190,6 +613,35 @@ int main() {
         desk_count = cpos::sys::readdir(desktop_dir, desk_ents, 16);
         if (desk_count < 0) desk_count = 0;
     }
+
+    bool dock_pinned[APP_COUNT] = {};
+    for (int i = 0; i < APP_COUNT; i++) dock_pinned[i] = APP_CATALOG[i].default_dock;
+
+    int recents[5] = { 0, 1, 3, 2, 5 };
+    int recent_count = 5;
+    auto push_recent = [&](int cat_idx) {
+        if (cat_idx < 0 || cat_idx >= APP_COUNT) return;
+        int pos = -1;
+        for (int i = 0; i < recent_count; i++) {
+            if (recents[i] == cat_idx) { pos = i; break; }
+        }
+        if (pos == 0) return;
+        if (pos > 0) {
+            for (int i = pos; i > 0; i--) recents[i] = recents[i - 1];
+            recents[0] = cat_idx;
+        } else {
+            int n = (recent_count < 5) ? recent_count : 4;
+            for (int i = n; i > 0; i--) recents[i] = recents[i - 1];
+            recents[0] = cat_idx;
+            if (recent_count < 5) recent_count++;
+        }
+    };
+
+    auto launch_catalog_app = [&](int cat_idx) {
+        if (cat_idx < 0 || cat_idx >= APP_COUNT) return;
+        push_recent(cat_idx);
+        cpos::sys::spawn(APP_CATALOG[cat_idx].path);
+    };
 
     ClientWin wins[MAX_WINDOWS] = {};
     int z_order[MAX_WINDOWS] = {};
@@ -1236,35 +688,47 @@ int main() {
 
     int32_t mx = cv.w / 2, my = cv.h / 2;
     bool prev_left = false;
-    bool menu_open = false, power_open = false;
+    bool prev_right = false;
+    bool lshift = false;
+    bool rshift = false;
+    bool shift = false;
+    bool caps_lock = false;
+
+    bool hub_open = false;
+    bool user_pop_open = false;
+    bool power_pop_open = false;
+    bool drawer_open = false;
+
+    char hub_search[32] = {};
+    int hub_search_len = 0;
+
     int dragging = -1;
     int32_t drag_ox = 0, drag_oy = 0;
     int32_t drag_start_mx = 0, drag_start_my = 0;
-    uint8_t snap_preview = 0; // 0=none, 1=left, 2=right, 3=max
+    uint8_t snap_preview = 0;
 
-    bool prev_logo_hov = false;
+    bool prev_orb_hov = false;
+    bool prev_top_hov = false;
     int prev_dock_hov = -1;
     int prev_close_hov = -1;
-    int prev_title_btn_hov = -1; // 0=close, 1=max, 2=min
+    int prev_title_btn_hov = -1;
+
+    int selected_desk = -1;
+    uint64_t last_desk_click_ms = 0;
+    int last_desk_click_idx = -1;
 
     cpos::sys::RtcTime rtc{};
     cpos::sys::get_time(&rtc);
     uint8_t last_minute = rtc.minute;
     uint8_t last_second = rtc.second;
-
-    bool cal_open = false;
-    bool prev_clock_hov = false;
     int32_t cal_view_year = 2026;
     int32_t cal_view_month = 12;
-    int32_t clk_btn_w = 96;
 
     AudioState audio{};
     bool audio_en = true;
     cpos::ui::load_audio_config(&audio_en, &audio.volume);
     audio.muted = !audio_en;
     audio_poll(audio);
-    bool vol_open = false;
-    bool prev_vol_hov = false;
     bool vol_dragging = false;
 
     auto get_local_time = [&]() {
@@ -1279,8 +743,6 @@ int main() {
         cal_view_month = loc.month;
     }
 
-    uint32_t poll_ticks = 0;
-    uint32_t sec_ticks = 0;
     int64_t inbox_h = cpos::sys::ipc_inbox_handle();
     int64_t input_h = cpos::sys::ob_open("\\Events\\Input", cpos::sys::OB_RIGHT_READ);
     uint32_t wait_handles[2] = {};
@@ -1291,6 +753,7 @@ int main() {
     uint64_t last_poll_ms = cpos::sys::uptime_ms();
     uint64_t last_sec_ms = last_poll_ms;
     uint64_t last_win_check_ms = last_poll_ms;
+
     bool dirty = false;
     int32_t dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
 
@@ -1311,17 +774,42 @@ int main() {
         }
     };
     auto mark_all = [&]() { mark_dirty(0, 0, cv.w, cv.h); };
+
+    auto get_hub_rect = [&](int32_t& hx, int32_t& hy) {
+        hx = (cv.w - HUB_W) / 2;
+        int32_t avail_top = TOP_PILL_Y + TOP_PILL_H + 46;
+        int32_t avail_bot = cv.h - DOCK_H - DOCK_MARGIN_B - 14;
+        hy = avail_top + (avail_bot - avail_top - HUB_H) / 2;
+        if (hy < avail_top) hy = avail_top;
+    };
+
+    auto get_top_pill_rect = [&](int32_t& px, int32_t& pw) {
+        cpos::sys::RtcTime loc = get_local_time();
+        char tstr[24];
+        cpos::ui::format_time_only(loc, use_24h, false, tstr, sizeof(tstr));
+        int32_t tw = cpos::ui::measure_label(font_ptr, tstr, 13.5f, 1);
+        pw = 16 + 20 + 10 + 1 + 10 + tw + 16;
+        px = (cv.w - pw) / 2;
+    };
+
+    auto get_drawer_rect = [&](int32_t& rx, int32_t& ry) {
+        rx = (cv.w - DRAWER_W) / 2;
+        ry = TOP_PILL_Y + TOP_PILL_H + 8;
+    };
+
     auto apply_snap = [&](int slot, uint8_t target_snap) {
         if (slot < 0 || slot >= MAX_WINDOWS || !wins[slot].used) return;
         ClientWin& w = wins[slot];
-        int32_t work_h = cv.h - TOP_BAR_H - BOTTOM_BAR_H;
+        int32_t work_top = TOP_PILL_Y + TOP_PILL_H + 8;
+        int32_t work_bot = cv.h - DOCK_H - DOCK_MARGIN_B - 8;
+        int32_t work_h = imax(160, work_bot - work_top);
 
         if (target_snap == 0) {
             if (w.snap_state == 0) return;
             w.snap_state = 0;
             w.x = w.saved_x;
             w.y = w.saved_y;
-            if (w.y < TOP_BAR_H) w.y = TOP_BAR_H;
+            if (w.y < work_top) w.y = work_top;
 
             cpos::sys::IpcMessage rm{};
             rm.type = cpos::sys::MSG_WIN_RESIZE;
@@ -1345,18 +833,17 @@ int main() {
         int32_t req_w = w.w;
         int32_t req_h = imax(120, work_h - TITLE_H - 2);
         if (target_snap == 1) {
-            req_w = imax(200, (cv.w / 2) - 4);
-            w.x = 2;
-            w.y = TOP_BAR_H;
+            req_w = imax(200, (cv.w / 2) - 8);
+            w.x = 6;
+            w.y = work_top;
         } else if (target_snap == 2) {
-            req_w = imax(200, cv.w - (cv.w / 2) - 4);
-            w.x = cv.w - w.w - 2;
-            w.y = TOP_BAR_H;
+            req_w = imax(200, cv.w - (cv.w / 2) - 8);
+            w.x = cv.w - w.w - 6;
+            w.y = work_top;
         } else if (target_snap == 3) {
-            req_w = imax(200, cv.w - 4);
-            w.x = (cv.w - w.w) / 2;
-            if (w.x < 2) w.x = 2;
-            w.y = TOP_BAR_H;
+            req_w = imax(200, cv.w - 12);
+            w.x = 6;
+            w.y = work_top;
         }
 
         cpos::sys::IpcMessage rm{};
@@ -1367,6 +854,7 @@ int main() {
         cpos::sys::ipc_send(w.owner_pid, &rm);
         mark_all();
     };
+
     mark_all();
 
     cpos::ui::CursorImage cursor{};
@@ -1393,8 +881,8 @@ int main() {
                 w.shm_id = static_cast<int64_t>(msg.a2);
                 w.w = (int32_t)msg.a0;
                 w.h = (int32_t)msg.a1;
-                w.x = 220 + (cascade % 6) * 40;
-                w.y = TOP_BAR_H + 50 + (cascade % 6) * 32;
+                w.x = 180 + (cascade % 6) * 38;
+                w.y = 66 + (cascade % 6) * 30;
                 w.saved_x = w.x;
                 w.saved_y = w.y;
                 w.saved_w = w.w;
@@ -1404,6 +892,9 @@ int main() {
                 w.pixels = px;
                 cpos::gui::str_copy(w.title, msg.text, sizeof(w.title));
                 cascade++;
+
+                int ci = find_catalog_by_title(w.title);
+                if (ci >= 0) push_recent(ci);
 
                 z_order[z_count++] = slot;
 
@@ -1434,16 +925,17 @@ int main() {
                         wins[i].pixels = new_px;
                         wins[i].w = static_cast<int32_t>(msg.a1);
                         wins[i].h = static_cast<int32_t>(msg.a2);
+                        int32_t work_top = TOP_PILL_Y + TOP_PILL_H + 8;
                         if (wins[i].snap_state == 1) {
-                            wins[i].x = 2;
-                            wins[i].y = TOP_BAR_H;
+                            wins[i].x = 6;
+                            wins[i].y = work_top;
                         } else if (wins[i].snap_state == 2) {
-                            wins[i].x = cv.w - wins[i].w - 2;
-                            wins[i].y = TOP_BAR_H;
+                            wins[i].x = cv.w - wins[i].w - 6;
+                            wins[i].y = work_top;
                         } else if (wins[i].snap_state == 3) {
                             wins[i].x = (cv.w - wins[i].w) / 2;
-                            if (wins[i].x < 2) wins[i].x = 2;
-                            wins[i].y = TOP_BAR_H;
+                            if (wins[i].x < 6) wins[i].x = 6;
+                            wins[i].y = work_top;
                         }
                         mark_all();
                         break;
@@ -1470,11 +962,13 @@ int main() {
                     if (audio.muted != new_muted) { audio.muted = new_muted; changed = true; }
                 }
                 if (changed) {
-                    mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                    if (vol_open) {
-                        int32_t vbx = (cv.w - clk_btn_w - 6) - VOL_BTN_W - 6;
-                        int32_t vx = iclamp(vbx + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
-                        mark_dirty(vx - 6, TOP_BAR_H, VOL_FLY_W + 20, VOL_FLY_H + 26);
+                    int32_t px, pw;
+                    get_top_pill_rect(px, pw);
+                    mark_dirty(px - 14, 0, pw + 28, TOP_PILL_Y + TOP_PILL_H + 14);
+                    if (drawer_open) {
+                        int32_t rx, ry;
+                        get_drawer_rect(rx, ry);
+                        mark_dirty(rx - 12, ry - 12, DRAWER_W + 24, DRAWER_H + 24);
                     }
                 }
             } else if (msg.type == cpos::sys::MSG_THEME_CHANGED) {
@@ -1493,134 +987,181 @@ int main() {
                     cpos::gui::str_copy(wall_path, new_wall, sizeof(wall_path));
                     load_current_wallpaper();
                 } else if (!wall_bmp.valid()) {
-                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
+                    cpos::ui::build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
                 }
                 mark_all();
             }
         }
 
+        DockLayout dock{};
+        build_dock_layout(wins, MAX_WINDOWS, z_order, z_count, dock_pinned, cv.w, cv.h, dock);
+
         cpos::sys::InputEvent ev{};
         while (cpos::sys::input_poll(&ev) > 0) {
             if (ev.type == cpos::sys::INPUT_KEY) {
-                if (ev.dx == 1 && (ev.code == cpos::sys::KEY_LWIN || ev.code == cpos::sys::KEY_RWIN)) {
-                    menu_open = !menu_open;
-                    if (!menu_open) power_open = false;
-                    if (menu_open && cal_open) {
-                        cal_open = false;
-                        int32_t cal_x = cv.w - CAL_W - 6;
-                        int32_t cal_y = TOP_BAR_H + 6;
-                        mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                        mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-                    } else if (menu_open && vol_open) {
-                        vol_open = false;
+                uint32_t code = ev.code;
+                bool pressed = (ev.dx != 0);
+
+                // Track global Shift & Caps Lock without swallowing the events from client apps
+                if (code == 0x2A) lshift = pressed;
+                else if (code == 0x36) rshift = pressed;
+                shift = lshift || rshift;
+                if (pressed && code == 0x3A) caps_lock = !caps_lock;
+
+                if (pressed && (code == cpos::sys::KEY_LWIN || code == cpos::sys::KEY_RWIN)) {
+                    hub_open = !hub_open;
+                    user_pop_open = false;
+                    power_pop_open = false;
+                    hub_search[0] = '\0';
+                    hub_search_len = 0;
+                    if (hub_open) {
+                        drawer_open = false;
                         vol_dragging = false;
+                    }
+                    mark_all();
+                    continue;
+                }
+
+                if (pressed && code == 0x01 && (hub_open || drawer_open)) {
+                    hub_open = false;
+                    user_pop_open = false;
+                    power_pop_open = false;
+                    drawer_open = false;
+                    vol_dragging = false;
+                    hub_search[0] = '\0';
+                    hub_search_len = 0;
+                    mark_all();
+                    continue;
+                }
+
+                if (hub_open) {
+                    if (!pressed) continue;
+                    char ch = apply_caps_lock(cpos::gui::scancode_to_ascii(code, shift), caps_lock);
+                    if (ch == '\n') {
+                        for (int i = 0; i < APP_COUNT; i++) {
+                            if (contains_ci(APP_CATALOG[i].title, hub_search)) {
+                                launch_catalog_app(i);
+                                hub_open = user_pop_open = power_pop_open = false;
+                                hub_search[0] = '\0';
+                                hub_search_len = 0;
+                                mark_all();
+                                break;
+                            }
+                        }
+                    } else if (ch == '\b') {
+                        if (hub_search_len > 0) {
+                            hub_search[--hub_search_len] = '\0';
+                            mark_all();
+                        }
+                    } else if (ch >= 32 && hub_search_len < 28) {
+                        hub_search[hub_search_len++] = ch;
+                        hub_search[hub_search_len] = '\0';
                         mark_all();
                     }
-                    mark_dirty(0, 0, MENU_X + MENU_W + 16, MENU_Y + MENU_H + 16);
-                } else {
-                    int top_slot = top_visible_slot();
-                    if (top_slot >= 0) {
-                        ClientWin& top = wins[top_slot];
-                        cpos::sys::IpcMessage km{};
-                        km.type = cpos::sys::MSG_KEY_EVENT;
-                        km.a0 = ev.code;
-                        km.a1 = (uint64_t)ev.dx;
-                        cpos::sys::ipc_send(top.owner_pid, &km);
-                    }
+                    continue;
+                }
+
+                int top_slot = top_visible_slot();
+                if (top_slot >= 0) {
+                    ClientWin& top = wins[top_slot];
+                    cpos::sys::IpcMessage km{};
+                    km.type = cpos::sys::MSG_KEY_EVENT;
+                    km.a0 = ev.code;
+                    km.a1 = static_cast<uint64_t>(ev.dx);
+                    km.a2 = KEY_MOD_VALID
+                          | (shift ? KEY_MOD_SHIFT : 0ULL)
+                          | (caps_lock ? KEY_MOD_CAPS : 0ULL);
+                    cpos::sys::ipc_send(top.owner_pid, &km);
                 }
             } else if (ev.type == cpos::sys::INPUT_MOUSE) {
                 int32_t old_mx = mx, old_my = my;
-                mx += ev.dx;
-                my += ev.dy;
-                if (mx < 0) mx = 0;
-                if (my < 0) my = 0;
-                if (mx >= cv.w) mx = cv.w - 1;
-                if (my >= cv.h) my = cv.h - 1;
-
-                int32_t cal_x = cv.w - CAL_W - 6;
-                int32_t cal_y = TOP_BAR_H + 6;
-                int32_t clk_btn_x = cv.w - clk_btn_w - 6;
-
-                int32_t vol_btn_x = clk_btn_x - VOL_BTN_W - 6;
-                int32_t vol_x = iclamp(vol_btn_x + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
-                int32_t vol_y = TOP_BAR_H + 6;
-                int32_t slider_x = vol_x + 58;
-                int32_t slider_y = vol_y + 58;
-                int32_t slider_w = VOL_FLY_W - 74;
-                int32_t slider_h = 28;
+                mx = iclamp(mx + ev.dx, 0, cv.w - 1);
+                my = iclamp(my + ev.dy, 0, cv.h - 1);
 
                 mark_dirty(old_mx - cursor.hot_x - 2, old_my - cursor.hot_y - 2, cur_dirty_w, cur_dirty_h);
                 mark_dirty(mx - cursor.hot_x - 2, my - cursor.hot_y - 2, cur_dirty_w, cur_dirty_h);
-                if (menu_open) mark_dirty(MENU_X - 4, MENU_Y - 4, MENU_W + 16, MENU_H + 16);
-                if (cal_open)  mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-                if (vol_open) mark_dirty(vol_x - 6, vol_y - 6, VOL_FLY_W + 20, VOL_FLY_H + 20);
 
-                // Hover state tracking
-                bool vol_hov = hit(mx, my, vol_btn_x, LOGO_BTN_Y, VOL_BTN_W, LOGO_BTN_H);
-                if (vol_hov != prev_vol_hov) {
-                    prev_vol_hov = vol_hov;
-                    mark_dirty(0, 0, cv.w, TOP_BAR_H);
+                int32_t tp_x, tp_w;
+                get_top_pill_rect(tp_x, tp_w);
+                int32_t dr_x, dr_y;
+                get_drawer_rect(dr_x, dr_y);
+                int32_t hub_x, hub_y;
+                get_hub_rect(hub_x, hub_y);
+
+                if (hub_open) mark_dirty(hub_x - 16, hub_y - 44, HUB_W + 32, HUB_H + 64);
+                if (drawer_open) mark_dirty(dr_x - 12, dr_y - 12, DRAWER_W + 24, DRAWER_H + 24);
+
+                bool top_hov = hit(mx, my, tp_x, TOP_PILL_Y, tp_w, TOP_PILL_H);
+                if (top_hov != prev_top_hov) {
+                    prev_top_hov = top_hov;
+                    mark_dirty(tp_x - 14, 0, tp_w + 28, TOP_PILL_Y + TOP_PILL_H + 14);
                 }
 
-                bool logo_hov = hit(mx, my, LOGO_BTN_X, LOGO_BTN_Y, LOGO_BTN_W, LOGO_BTN_H);
-                if (logo_hov != prev_logo_hov) {
-                    prev_logo_hov = logo_hov;
-                    mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                }
-
-                bool clock_hov = hit(mx, my, clk_btn_x, LOGO_BTN_Y, clk_btn_w, LOGO_BTN_H);
-                if (clock_hov != prev_clock_hov) {
-                    prev_clock_hov = clock_hov;
-                    mark_dirty(0, 0, cv.w, TOP_BAR_H);
+                bool orb_hov = hit_circle(mx, my, dock.orb_cx, dock.orb_cy, ORB_R + 3);
+                if (orb_hov != prev_orb_hov) {
+                    prev_orb_hov = orb_hov;
+                    mark_dirty(dock.x - 24, dock.y - 38, dock.w + 48, dock.h + 56);
                 }
 
                 int dock_hov = -1;
-                int32_t bar_y = cv.h - BOTTOM_BAR_H;
-                if (my >= bar_y) {
-                    DockEntry entries[MAX_WINDOWS + 4]{};
-                    int cnt = build_dock_entries(wins, MAX_WINDOWS, z_order, z_count,
-                                                 entries, MAX_WINDOWS + 4);
-                    for (int i = 0; i < cnt; i++) {
-                        if (hit(mx, my, entries[i].x, bar_y + 8, entries[i].w, BOTTOM_BAR_H - 16)) {
-                            dock_hov = i;
-                            break;
-                        }
+                for (int i = 0; i < dock.count; i++) {
+                    if (hit(mx, my, dock.entries[i].x, dock.y + 5, dock.entries[i].w, 40)) {
+                        dock_hov = i;
+                        break;
                     }
                 }
                 if (dock_hov != prev_dock_hov) {
                     prev_dock_hov = dock_hov;
-                    mark_dirty(0, bar_y, cv.w, BOTTOM_BAR_H);
+                    mark_dirty(dock.x - 40, dock.y - 40, dock.w + 80, dock.h + 56);
                 }
 
                 int close_hov = -1;
                 int btn_hov = -1;
-                for (int zi = z_count - 1; zi >= 0; zi--) {
-                    int slot = z_order[zi];
-                    const ClientWin& w = wins[slot];
-                    if (w.minimized) continue;
-                    if (hit(mx, my, w.x, w.y, w.w, w.h + TITLE_H)) {
-                        if (hit(mx, my, w.x + w.w - 34, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 0; }
-                        else if (hit(mx, my, w.x + w.w - 66, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 1; }
-                        else if (hit(mx, my, w.x + w.w - 98, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 2; }
-                        break;
+                if (!hub_open && !drawer_open) {
+                    for (int zi = z_count - 1; zi >= 0; zi--) {
+                        int slot = z_order[zi];
+                        const ClientWin& w = wins[slot];
+                        if (w.minimized) continue;
+                        if (hit(mx, my, w.x, w.y, w.w, w.h + TITLE_H)) {
+                            if (hit(mx, my, w.x + w.w - 34, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 0; }
+                            else if (hit(mx, my, w.x + w.w - 66, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 1; }
+                            else if (hit(mx, my, w.x + w.w - 98, w.y + 6, 28, 20)) { close_hov = slot; btn_hov = 2; }
+                            break;
+                        }
                     }
                 }
                 if (close_hov != prev_close_hov || btn_hov != prev_title_btn_hov) {
                     if (prev_close_hov >= 0 && wins[prev_close_hov].used && !wins[prev_close_hov].minimized) {
-                        mark_dirty(wins[prev_close_hov].x, wins[prev_close_hov].y,
-                                   wins[prev_close_hov].w, TITLE_H);
+                        mark_dirty(wins[prev_close_hov].x - 2, wins[prev_close_hov].y,
+                                   wins[prev_close_hov].w + 4, TITLE_H);
                     }
                     if (close_hov >= 0 && wins[close_hov].used && !wins[close_hov].minimized) {
-                        mark_dirty(wins[close_hov].x, wins[close_hov].y,
-                                   wins[close_hov].w, TITLE_H);
+                        mark_dirty(wins[close_hov].x - 2, wins[close_hov].y,
+                                   wins[close_hov].w + 4, TITLE_H);
                     }
                     prev_close_hov = close_hov;
                     prev_title_btn_hov = btn_hov;
                 }
 
                 bool left = (ev.buttons & 1u) != 0;
+                bool right = (ev.buttons & 2u) != 0;
                 bool clicked = left && !prev_left;
+                bool right_clicked = right && !prev_right;
                 prev_left = left;
+                prev_right = right;
+
+                if (right_clicked) {
+                    for (int i = 0; i < dock.count; i++) {
+                        if (hit(mx, my, dock.entries[i].x, dock.y + 5, dock.entries[i].w, 40)) {
+                            int ci = dock.entries[i].catalog_idx;
+                            if (ci >= 0 && ci < APP_COUNT) {
+                                dock_pinned[ci] = !dock_pinned[ci];
+                                mark_all();
+                            }
+                            break;
+                        }
+                    }
+                }
 
                 if (!left && dragging >= 0) {
                     int drop_slot = dragging;
@@ -1655,16 +1196,16 @@ int main() {
                     }
 
                     if (w.snap_state == 0) {
-                        mark_dirty(w.x - 10, w.y - 10, w.w + 24, w.h + TITLE_H + 24);
+                        mark_dirty(w.x - 14, w.y - 14, w.w + 32, w.h + TITLE_H + 32);
                         w.x = mx - drag_ox;
                         w.y = my - drag_oy;
-                        if (w.y < TOP_BAR_H) w.y = TOP_BAR_H;
-                        mark_dirty(w.x - 10, w.y - 10, w.w + 24, w.h + TITLE_H + 24);
+                        if (w.y < 0) w.y = 0;
+                        mark_dirty(w.x - 14, w.y - 14, w.w + 32, w.h + TITLE_H + 32);
 
                         uint8_t next_snap = 0;
                         if (mx <= 10) next_snap = 1;
                         else if (mx >= cv.w - 11) next_snap = 2;
-                        else if (my <= TOP_BAR_H + 6) next_snap = 3;
+                        else if (my <= 8) next_snap = 3;
 
                         if (next_snap != snap_preview) {
                             snap_preview = next_snap;
@@ -1673,12 +1214,17 @@ int main() {
                     }
                 }
 
+                int32_t slider_x = dr_x + 58;
+                int32_t slider_y = dr_y + 102;
+                int32_t slider_w = DRAWER_W - 74;
+                int32_t slider_h = 26;
+
                 if (!left && vol_dragging) {
                     vol_dragging = false;
                     cpos::ui::save_audio_config(!audio.muted, audio.volume);
                     audio_play_ding(audio);
                 }
-                if (vol_dragging && left && vol_open && audio.online) {
+                if (vol_dragging && left && drawer_open && audio.online) {
                     int32_t pct = iclamp(((mx - slider_x) * 100 + slider_w / 2) / slider_w, 0, 100);
                     if (pct != audio.volume || (pct > 0 && audio.muted)) {
                         audio.volume = pct;
@@ -1688,143 +1234,52 @@ int main() {
                             cpos::ui::save_audio_config(!audio.muted, audio.volume);
                         }
                         audio_push_volume(audio);
-                        mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                        mark_dirty(vol_x - 6, vol_y - 6, VOL_FLY_W + 20, VOL_FLY_H + 20);
+                        mark_dirty(tp_x - 14, 0, tp_w + 28, TOP_PILL_Y + TOP_PILL_H + 14);
+                        mark_dirty(dr_x - 12, dr_y - 12, DRAWER_W + 24, DRAWER_H + 24);
                     }
                 }
 
                 if (clicked) {
-                    if (hit(mx, my, 0, 0, LOGO_BTN_X + LOGO_BTN_W + 6, TOP_BAR_H)) {
-                        menu_open = !menu_open;
-                        if (!menu_open) power_open = false;
-                        if (menu_open && cal_open) {
-                            cal_open = false;
-                            mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                            mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-                        }
-                        mark_dirty(0, 0, MENU_X + MENU_W + 16, MENU_Y + MENU_H + 16);
-                        continue;
-                    }
-
-                    // Top-right clock pill toggles the Clock & Calendar flyout
-                    if (hit(mx, my, clk_btn_x, 0, clk_btn_w + 6, TOP_BAR_H)) {
-                        cal_open = !cal_open;
-                        if (cal_open) {
-                            if (menu_open) {
-                                menu_open = power_open = false;
-                                mark_dirty(0, 0, MENU_X + MENU_W + 16, MENU_Y + MENU_H + 16);
-                            }
+                    if (hit(mx, my, tp_x, TOP_PILL_Y, tp_w, TOP_PILL_H)) {
+                        drawer_open = !drawer_open;
+                        vol_dragging = false;
+                        if (drawer_open) {
+                            hub_open = user_pop_open = power_pop_open = false;
                             cpos::sys::get_time(&rtc);
                             last_second = rtc.second;
                             cpos::sys::RtcTime loc = get_local_time();
                             cal_view_year = loc.year;
                             cal_view_month = loc.month;
-                        }
-                        mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                        mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-                        continue;
-                    }
-
-                    // Calendar flyout clicks (< prev month, > next month, click title = jump to Today)
-                    if (cal_open) {
-                        if (hit(mx, my, cal_x, cal_y, CAL_W, CAL_H)) {
-                            int32_t nav_y = cal_y + 82;
-                            if (hit(mx, my, cal_x + 14, nav_y, 26, 24)) {
-                                if (--cal_view_month < 1) { cal_view_month = 12; cal_view_year--; }
-                            } else if (hit(mx, my, cal_x + CAL_W - 40, nav_y, 26, 24)) {
-                                if (++cal_view_month > 12) { cal_view_month = 1; cal_view_year++; }
-                            } else if (hit(mx, my, cal_x + 44, nav_y, CAL_W - 88, 24)) {
-                                cpos::sys::RtcTime loc = get_local_time();
-                                cal_view_year = loc.year;
-                                cal_view_month = loc.month;
-                            }
-                            mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-                            continue;
-                        } else {
-                            cal_open = false;
-                            mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                            mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-                        }
-                    }
-
-                    if (menu_open) {
-                        if (hit(mx, my, MENU_X, MENU_Y, MENU_W, MENU_H)) {
-                            if (hit(mx, my, MENU_X + 12, MENU_Y + 48, 58, 58)) {
-                                cpos::sys::spawn("1:/cpos/fm.elf");
-                                menu_open = power_open = false;
-                            } else if (hit(mx, my, MENU_X + 78, MENU_Y + 48, 58, 58)) {
-                                cpos::sys::spawn("1:/cpos/system/terminal.elf");
-                                menu_open = power_open = false;
-                            } else if (hit(mx, my, MENU_X + 144, MENU_Y + 48, 58, 58)) {
-                                cpos::sys::spawn("1:/cpos/system/settings.elf");
-                                menu_open = power_open = false;
-                            } else if (hit(mx, my, MENU_X + 210, MENU_Y + 48, 58, 58)) {
-                                cpos::sys::spawn("1:/cpos/system/about.elf");
-                                menu_open = power_open = false;
-                            } else if (hit(mx, my, MENU_X + 12, MENU_Y + 114, 58, 58)) {
-                                cpos::sys::spawn("1:/cpos/system/sysmon.elf");
-                                menu_open = power_open = false;
-                            } else if (hit(mx, my, MENU_X + 78, MENU_Y + 114, 58, 58)) {
-                                cpos::sys::spawn("1:/cpos/system/editor.elf");
-                                menu_open = power_open = false;
-                            } else if (hit(mx, my, MENU_X + 144, MENU_Y + 114, 58, 58)) {
-                                cpos::sys::spawn("1:/cpos/system/calc.elf");
-                                menu_open = power_open = false;
-                            } else if (hit(mx, my, MENU_X, MENU_Y + MENU_H - 40, MENU_W, 40)) {
-                                power_open = !power_open;
-                            } else if (power_open) {
-                                int32_t py = MENU_Y + MENU_H - 40 - 96;
-                                if (hit(mx, my, MENU_X, py, MENU_W, 32)) {
-                                    cpos::sys::power(cpos::sys::POWER_SHUTDOWN);
-                                } else if (hit(mx, my, MENU_X, py + 32, MENU_W, 32)) {
-                                    cpos::sys::power(cpos::sys::POWER_RESTART);
-                                } else if (hit(mx, my, MENU_X, py + 64, MENU_W, 32)) {
-                                    for (int i = 0; i < MAX_WINDOWS; i++) {
-                                        if (wins[i].used) close_window(i, true);
-                                    }
-                                    cpos::sys::spawn("1:/cpos/system/login.elf");
-                                    return 0;
-                                }
-                            }
-                            mark_dirty(0, 0, MENU_X + MENU_W + 16, MENU_Y + MENU_H + 16);
-                            continue;
-                        } else {
-                            menu_open = power_open = false;
-                            mark_dirty(0, 0, MENU_X + MENU_W + 16, MENU_Y + MENU_H + 16);
-                        }
-                    }
-
-                    // Top-right audio tray button toggles the Volume flyout
-                    if (hit(mx, my, vol_btn_x, 0, VOL_BTN_W, TOP_BAR_H)) {
-                        vol_open = !vol_open;
-                        vol_dragging = false;
-                        if (vol_open) {
-                            if (menu_open) {
-                                menu_open = power_open = false;
-                                mark_dirty(0, 0, MENU_X + MENU_W + 16, MENU_Y + MENU_H + 16);
-                            }
-                            if (cal_open) {
-                                cal_open = false;
-                                mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-                            }
                             audio_poll(audio);
                         }
-                        mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                        mark_dirty(vol_x - 6, vol_y - 6, VOL_FLY_W + 20, VOL_FLY_H + 20);
+                        mark_all();
                         continue;
                     }
 
-                    // Audio flyout interactions (mute button, slider click-and-drag, or offline Retry)
-                    if (vol_open) {
-                        if (hit(mx, my, vol_x, vol_y, VOL_FLY_W, VOL_FLY_H)) {
+                    if (hit_circle(mx, my, dock.orb_cx, dock.orb_cy, ORB_R + 3)) {
+                        hub_open = !hub_open;
+                        user_pop_open = power_pop_open = false;
+                        hub_search[0] = '\0';
+                        hub_search_len = 0;
+                        if (hub_open) {
+                            drawer_open = false;
+                            vol_dragging = false;
+                        }
+                        mark_all();
+                        continue;
+                    }
+
+                    if (drawer_open) {
+                        if (hit(mx, my, dr_x, dr_y, DRAWER_W, DRAWER_H)) {
                             if (audio.online) {
-                                if (hit(mx, my, vol_x + 14, slider_y, 34, 28)) {
+                                if (hit(mx, my, dr_x + 14, slider_y, 34, 26)) {
                                     audio.muted = !audio.muted;
                                     if (!audio.muted && audio.volume == 0) {
                                         audio.volume = 30;
                                         audio_push_volume(audio);
                                     }
                                     audio_push_mute(audio);
+                                    cpos::ui::save_audio_config(!audio.muted, audio.volume);
                                 } else if (hit(mx, my, slider_x - 6, slider_y, slider_w + 12, slider_h)) {
                                     vol_dragging = true;
                                     int32_t pct = iclamp(((mx - slider_x) * 100 + slider_w / 2) / slider_w, 0, 100);
@@ -1835,49 +1290,152 @@ int main() {
                                     }
                                     audio_push_volume(audio);
                                 }
-                            } else {
-                                // Offline "Retry" button
-                                if (hit(mx, my, vol_x + VOL_FLY_W - 84, vol_y + VOL_FLY_H - 36, 70, 24)) {
-                                    audio_poll(audio);
-                                }
+                            } else if (hit(mx, my, dr_x + DRAWER_W - 84, dr_y + 102, 70, 26)) {
+                                audio_poll(audio);
                             }
-                            mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                            mark_dirty(vol_x - 6, vol_y - 6, VOL_FLY_W + 20, VOL_FLY_H + 20);
+
+                            if (hit(mx, my, dr_x + 14, dr_y + 148, DRAWER_W - 28, 30)) {
+                                mode = (mode == cpos::ui::ThemeMode::Dark)
+                                       ? cpos::ui::ThemeMode::Light : cpos::ui::ThemeMode::Dark;
+                                pal = cpos::ui::make_palette(mode, accent);
+                                cpos::ui::save_appearance(mode, accent);
+                                if (!wall_bmp.valid()) {
+                                    cpos::ui::build_wallpaper(wall_buf, cv.w, cv.h, cv.stride,
+                                                              mode, pal, wall_path, wall_bmp);
+                                }
+                                mark_all();
+                                continue;
+                            }
+
+                            int32_t nav_y = dr_y + 198;
+                            if (hit(mx, my, dr_x + 14, nav_y, 26, 24)) {
+                                if (--cal_view_month < 1) { cal_view_month = 12; cal_view_year--; }
+                            } else if (hit(mx, my, dr_x + DRAWER_W - 40, nav_y, 26, 24)) {
+                                if (++cal_view_month > 12) { cal_view_month = 1; cal_view_year++; }
+                            } else if (hit(mx, my, dr_x + 44, nav_y, DRAWER_W - 88, 24)) {
+                                cpos::sys::RtcTime loc = get_local_time();
+                                cal_view_year = loc.year;
+                                cal_view_month = loc.month;
+                            }
+
+                            mark_dirty(tp_x - 14, 0, tp_w + 28, TOP_PILL_Y + TOP_PILL_H + 14);
+                            mark_dirty(dr_x - 12, dr_y - 12, DRAWER_W + 24, DRAWER_H + 24);
                             continue;
                         } else {
-                            vol_open = false;
+                            drawer_open = false;
                             vol_dragging = false;
-                            mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                            mark_dirty(vol_x - 6, vol_y - 6, VOL_FLY_W + 20, VOL_FLY_H + 20);
+                            mark_all();
                         }
                     }
 
-                    int32_t btn_y = bar_y + 8;
-                    int32_t btn_h = BOTTOM_BAR_H - 16;
-                    if (my >= bar_y) {
-                        DockEntry entries[MAX_WINDOWS + 4]{};
-                        int count = build_dock_entries(wins, MAX_WINDOWS, z_order, z_count,
-                                                       entries, MAX_WINDOWS + 4);
-                        for (int i = 0; i < count; i++) {
-                            if (!hit(mx, my, entries[i].x, btn_y, entries[i].w, btn_h)) continue;
+                    if (hub_open) {
+                        int32_t footer_y = hub_y + HUB_H - 44;
+                        int32_t ubtn_x = hub_x + 348;
+                        int32_t pbtn_x = hub_x + 452;
 
-                            if (entries[i].count == 0) {
-                                if (entries[i].launch_path) {
-                                    cpos::sys::spawn(entries[i].launch_path);
+                        if (user_pop_open && hit(mx, my, ubtn_x - 18, footer_y - 78, 132, 72)) {
+                            for (int i = 0; i < MAX_WINDOWS; i++) {
+                                if (wins[i].used) close_window(i, true);
+                            }
+                            cpos::sys::spawn("1:/cpos/system/login.elf");
+                            return 0;
+                        }
+                        if (power_pop_open && hit(mx, my, pbtn_x - 42, footer_y - 78, 132, 72)) {
+                            if (my < footer_y - 42) {
+                                cpos::sys::power(cpos::sys::POWER_RESTART);
+                            } else {
+                                cpos::sys::power(cpos::sys::POWER_SHUTDOWN);
+                            }
+                            continue;
+                        }
+
+                        if (hit(mx, my, hub_x, hub_y - 34, HUB_W, HUB_H + 34)) {
+                            if (hit(mx, my, ubtn_x, footer_y, 96, 32)) {
+                                user_pop_open = !user_pop_open;
+                                power_pop_open = false;
+                                mark_all();
+                                continue;
+                            }
+                            if (hit(mx, my, pbtn_x, footer_y, 90, 32)) {
+                                power_pop_open = !power_pop_open;
+                                user_pop_open = false;
+                                mark_all();
+                                continue;
+                            }
+
+                            user_pop_open = false;
+                            power_pop_open = false;
+
+                            int shown = 0;
+                            bool launched = false;
+                            for (int i = 0; i < APP_COUNT && shown < 8; i++) {
+                                if (!contains_ci(APP_CATALOG[i].title, hub_search)) continue;
+                                int col = shown % 2;
+                                int row = shown / 2;
+                                int32_t tx = hub_x + 18 + col * 128;
+                                int32_t ty = hub_y + 100 + row * 56;
+                                if (hit(mx, my, tx, ty, 120, 46)) {
+                                    launch_catalog_app(i);
+                                    hub_open = false;
+                                    hub_search[0] = '\0';
+                                    hub_search_len = 0;
+                                    launched = true;
+                                    break;
                                 }
-                            } else if (entries[i].count == 1) {
-                                int s = entries[i].first_slot;
+                                shown++;
+                            }
+
+                            if (!launched) {
+                                int rshown = 0;
+                                for (int r = 0; r < recent_count && rshown < 5; r++) {
+                                    int ci = recents[r];
+                                    if (!contains_ci(APP_CATALOG[ci].title, hub_search)) continue;
+                                    int32_t rx = hub_x + 294;
+                                    int32_t ry = hub_y + 100 + rshown * 46;
+                                    if (hit(mx, my, rx, ry, 248, 40)) {
+                                        launch_catalog_app(ci);
+                                        hub_open = false;
+                                        hub_search[0] = '\0';
+                                        hub_search_len = 0;
+                                        break;
+                                    }
+                                    rshown++;
+                                }
+                            }
+                            mark_all();
+                            continue;
+                        } else {
+                            hub_open = user_pop_open = power_pop_open = false;
+                            hub_search[0] = '\0';
+                            hub_search_len = 0;
+                            mark_all();
+                        }
+                    }
+
+                    if (hit(mx, my, dock.x, dock.y, dock.w, dock.h)) {
+                        for (int i = 0; i < dock.count; i++) {
+                            if (!hit(mx, my, dock.entries[i].x, dock.y + 5, dock.entries[i].w, 40)) continue;
+                            if (dock.entries[i].count == 0) {
+                                if (dock.entries[i].catalog_idx >= 0) {
+                                    launch_catalog_app(dock.entries[i].catalog_idx);
+                                } else if (dock.entries[i].launch_path) {
+                                    cpos::sys::spawn(dock.entries[i].launch_path);
+                                }
+                            } else if (dock.entries[i].count == 1) {
+                                int s = dock.entries[i].first_slot;
                                 if (wins[s].minimized) {
                                     wins[s].minimized = false;
                                     bring_to_front(s);
-                                } else if (entries[i].any_focused) {
+                                } else if (dock.entries[i].any_focused) {
                                     wins[s].minimized = true;
                                 } else {
                                     bring_to_front(s);
                                 }
                                 mark_all();
                             } else {
-                                int s = entries[i].any_visible ? entries[i].next_cycle_slot : entries[i].first_slot;
+                                int s = dock.entries[i].any_visible
+                                        ? dock.entries[i].next_cycle_slot
+                                        : dock.entries[i].first_slot;
                                 wins[s].minimized = false;
                                 bring_to_front(s);
                                 mark_all();
@@ -1887,12 +1445,15 @@ int main() {
                         continue;
                     }
 
+                    bool hit_win = false;
                     for (int zi = z_count - 1; zi >= 0; zi--) {
                         int slot = z_order[zi];
                         ClientWin& w = wins[slot];
                         if (w.minimized) continue;
                         if (!hit(mx, my, w.x, w.y, w.w, w.h + TITLE_H)) continue;
 
+                        hit_win = true;
+                        selected_desk = -1;
                         bring_to_front(slot);
                         if (hit(mx, my, w.x + w.w - 34, w.y + 6, 28, 20)) {
                             close_window(slot, true);
@@ -1921,24 +1482,63 @@ int main() {
                         }
                         break;
                     }
+
+                    if (!hit_win) {
+                        int hit_d = -1;
+                        for (int64_t i = 0; i < desk_count; i++) {
+                            int32_t ix = 24, iy = 58 + (int32_t)i * 88;
+                            if (hit(mx, my, ix - 4, iy - 4, 76, 76)) {
+                                hit_d = (int)i;
+                                break;
+                            }
+                        }
+                        if (hit_d >= 0) {
+                            uint64_t now = cpos::sys::uptime_ms();
+                            if (hit_d == last_desk_click_idx && (now - last_desk_click_ms) < 500) {
+                                char full[192] = {};
+                                int p = 0;
+                                str_append(full, p, sizeof(full), desktop_dir);
+                                str_append(full, p, sizeof(full), "/");
+                                str_append(full, p, sizeof(full), desk_ents[hit_d].name);
+                                if (desk_ents[hit_d].type == cpos::sys::TYPE_DIR) {
+                                    launch_handoff("1:/cpos/system/fm_open.txt", full, "1:/cpos/fm.elf");
+                                } else if (ends_with_ci(desk_ents[hit_d].name, ".cmd")) {
+                                    launch_handoff("1:/cpos/system/term_open.txt", full, "1:/cpos/system/terminal.elf");
+                                } else {
+                                    launch_handoff("1:/cpos/system/editor_open.txt", full, "1:/cpos/system/editor.elf");
+                                }
+                                last_desk_click_idx = -1;
+                            } else {
+                                selected_desk = hit_d;
+                                last_desk_click_idx = hit_d;
+                                last_desk_click_ms = now;
+                            }
+                            mark_all();
+                        } else if (selected_desk >= 0) {
+                            selected_desk = -1;
+                            mark_all();
+                        }
+                    }
                 }
             }
         }
 
         uint64_t now_ms = cpos::sys::uptime_ms();
 
-        if (cal_open && (now_ms - last_sec_ms >= 250)) {
+        if (drawer_open && (now_ms - last_sec_ms >= 250)) {
             last_sec_ms = now_ms;
             cpos::sys::get_time(&rtc);
             if (rtc.second != last_second || rtc.minute != last_minute) {
                 last_second = rtc.second;
                 if (rtc.minute != last_minute) {
                     last_minute = rtc.minute;
-                    mark_dirty(cv.w - 220, 0, 220, TOP_BAR_H);
+                    int32_t tp_x, tp_w;
+                    get_top_pill_rect(tp_x, tp_w);
+                    mark_dirty(tp_x - 14, 0, tp_w + 28, TOP_PILL_Y + TOP_PILL_H + 14);
                 }
-                int32_t cal_x = cv.w - CAL_W - 6;
-                int32_t cal_y = TOP_BAR_H + 6;
-                mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
+                int32_t dr_x, dr_y;
+                get_drawer_rect(dr_x, dr_y);
+                mark_dirty(dr_x - 12, dr_y - 12, DRAWER_W + 24, DRAWER_H + 24);
             }
         }
 
@@ -1952,10 +1552,7 @@ int main() {
                     if (!wins[i].used) continue;
                     bool alive = false;
                     for (int64_t k = 0; k < pcnt; k++) {
-                        if (plist[k].pid == wins[i].owner_pid) {
-                            alive = true;
-                            break;
-                        }
+                        if (plist[k].pid == wins[i].owner_pid) { alive = true; break; }
                     }
                     if (!alive) {
                         close_window(i, false);
@@ -1978,11 +1575,13 @@ int main() {
                 use_24h = new_24h;
                 last_minute = rtc.minute;
                 last_second = rtc.second;
-                mark_dirty(cv.w - 220, 0, 220, TOP_BAR_H);
-                if (cal_open) {
-                    int32_t cal_x = cv.w - CAL_W - 6;
-                    int32_t cal_y = TOP_BAR_H + 6;
-                    mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
+                int32_t tp_x, tp_w;
+                get_top_pill_rect(tp_x, tp_w);
+                mark_dirty(tp_x - 24, 0, tp_w + 48, TOP_PILL_Y + TOP_PILL_H + 16);
+                if (drawer_open) {
+                    int32_t dr_x, dr_y;
+                    get_drawer_rect(dr_x, dr_y);
+                    mark_dirty(dr_x - 12, dr_y - 12, DRAWER_W + 24, DRAWER_H + 24);
                 }
             }
 
@@ -2001,10 +1600,10 @@ int main() {
                     wall_buf = new_wall;
                     back_bytes = new_bytes;
                     cv = { back, (int32_t)cur_fb.width, (int32_t)cur_fb.height, new_stride };
-                    alloc_blur_buffers(blur, cv.w, cv.h);
-                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
-                    if (mx >= cv.w) mx = cv.w - 1;
-                    if (my >= cv.h) my = cv.h - 1;
+                    cpos::ui::alloc_blur_buffers(blur, cv.w, cv.h);
+                    cpos::ui::build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
+                    mx = iclamp(mx, 0, cv.w - 1);
+                    my = iclamp(my, 0, cv.h - 1);
                     mark_all();
                 } else {
                     if (new_back) cpos::sys::munmap(new_back, new_bytes);
@@ -2013,12 +1612,13 @@ int main() {
             }
 
             if (audio_poll(audio)) {
-                mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                if (vol_open) {
-                    int32_t clk_btn_x = cv.w - clk_btn_w - 6;
-                    int32_t vol_btn_x = clk_btn_x - VOL_BTN_W - 6;
-                    int32_t vol_x = iclamp(vol_btn_x + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
-                    mark_dirty(vol_x - 6, TOP_BAR_H, VOL_FLY_W + 20, VOL_FLY_H + 26);
+                int32_t tp_x, tp_w;
+                get_top_pill_rect(tp_x, tp_w);
+                mark_dirty(tp_x - 14, 0, tp_w + 28, TOP_PILL_Y + TOP_PILL_H + 14);
+                if (drawer_open) {
+                    int32_t dr_x, dr_y;
+                    get_drawer_rect(dr_x, dr_y);
+                    mark_dirty(dr_x - 12, dr_y - 12, DRAWER_W + 24, DRAWER_H + 24);
                 }
             }
 
@@ -2043,7 +1643,7 @@ int main() {
 
         if (!dirty) {
             if (inbox_h > 0 && input_h > 0) {
-                uint64_t timeout = cal_open ? 200ULL : 500ULL;
+                uint64_t timeout = drawer_open ? 200ULL : 500ULL;
                 cpos::sys::wait_any(wait_handles, 2, timeout);
             } else {
                 cpos::sys::yield();
@@ -2051,97 +1651,15 @@ int main() {
             continue;
         }
 
-        // Fast RTC-only check while calendar flyout is open so seconds tick smoothly
-        if (cal_open && ++sec_ticks >= 25) {
-            sec_ticks = 0;
-            cpos::sys::get_time(&rtc);
-            if (rtc.second != last_second || rtc.minute != last_minute) {
-                last_second = rtc.second;
-                if (rtc.minute != last_minute) {
-                    last_minute = rtc.minute;
-                    mark_dirty(cv.w - 220, 0, 220, TOP_BAR_H);
-                }
-                int32_t cal_x = cv.w - CAL_W - 6;
-                int32_t cal_y = TOP_BAR_H + 6;
-                mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-            }
-        }
+        build_dock_layout(wins, MAX_WINDOWS, z_order, z_count, dock_pinned, cv.w, cv.h, dock);
 
-        if (++poll_ticks >= 200) {
-            poll_ticks = 0;
-            cpos::sys::get_time(&rtc);
+        int32_t tp_x, tp_w;
+        get_top_pill_rect(tp_x, tp_w);
+        int32_t dr_x, dr_y;
+        get_drawer_rect(dr_x, dr_y);
+        int32_t hub_x, hub_y;
+        get_hub_rect(hub_x, hub_y);
 
-            cpos::ui::ThemeMode new_mode = mode;
-            cpos::ui::AccentColor new_accent = accent;
-            cpos::ui::load_appearance(&new_mode, &new_accent);
-            if (new_mode != mode || new_accent != accent) {
-                mode = new_mode;
-                accent = new_accent;
-                pal = cpos::ui::make_palette(mode, accent);
-                build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
-                mark_all();
-            }
-
-            int32_t new_tz = tz_minutes;
-            bool new_24h = use_24h;
-            cpos::ui::load_time_config(&new_tz, &new_24h);
-            if (new_tz != tz_minutes || new_24h != use_24h || rtc.minute != last_minute) {
-                tz_minutes = new_tz;
-                use_24h = new_24h;
-                last_minute = rtc.minute;
-                last_second = rtc.second;
-                mark_dirty(cv.w - 220, 0, 220, TOP_BAR_H);
-                if (cal_open) {
-                    int32_t cal_x = cv.w - CAL_W - 6;
-                    int32_t cal_y = TOP_BAR_H + 6;
-                    mark_dirty(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-                }
-            }
-
-            cpos::sys::FbInfo cur_fb{};
-            if (cpos::sys::fb_info(&cur_fb) == 0 &&
-                ((int32_t)cur_fb.width != cv.w || (int32_t)cur_fb.height != cv.h)) {
-                int32_t new_stride = (cur_fb.pitch >= cur_fb.width * 4)
-                                     ? (int32_t)(cur_fb.pitch / 4) : (int32_t)cur_fb.width;
-                uint64_t new_bytes = (uint64_t)new_stride * cur_fb.height * 4ULL;
-                auto* new_back = static_cast<uint32_t*>(cpos::sys::mmap(new_bytes));
-                auto* new_wall = static_cast<uint32_t*>(cpos::sys::mmap(new_bytes));
-                if (new_back && new_wall) {
-                    cpos::sys::munmap(back, back_bytes);
-                    cpos::sys::munmap(wall_buf, back_bytes);
-                    back = new_back;
-                    wall_buf = new_wall;
-                    back_bytes = new_bytes;
-                    cv = { back, (int32_t)cur_fb.width, (int32_t)cur_fb.height, new_stride };
-                    alloc_blur_buffers(blur, cv.w, cv.h);
-                    build_wallpaper(wall_buf, cv.w, cv.h, cv.stride, mode, pal, wall_path, wall_bmp);
-                    if (mx >= cv.w) mx = cv.w - 1;
-                    if (my >= cv.h) my = cv.h - 1;
-                    mark_all();
-                } else {
-                    if (new_back) cpos::sys::munmap(new_back, new_bytes);
-                    if (new_wall) cpos::sys::munmap(new_wall, new_bytes);
-                }
-            }
-
-            if (audio_poll(audio)) {
-                mark_dirty(0, 0, cv.w, TOP_BAR_H);
-                if (vol_open) {
-                    int32_t clk_btn_x = cv.w - clk_btn_w - 6;
-                    int32_t vol_btn_x = clk_btn_x - VOL_BTN_W - 6;
-                    int32_t vol_x = iclamp(vol_btn_x + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
-                    mark_dirty(vol_x - 6, TOP_BAR_H, VOL_FLY_W + 20, VOL_FLY_H + 26);
-                }
-            }
-        }
-
-        if (!dirty) {
-            cpos::sys::yield();
-            continue;
-        }
-
-        // Expand dirty rect to fully include any Aero frosted-glass region it touches
-        // so blurred chrome never shows partial-redraw seams or feedback darkening.
         auto include_rect = [&](int32_t x, int32_t y, int32_t w, int32_t h) -> bool {
             int32_t x0 = imax(0, x), y0 = imax(0, y);
             int32_t x1 = imin(cv.w, x + w), y1 = imin(cv.h, y + h);
@@ -2156,55 +1674,37 @@ int main() {
 
         for (int iter = 0; iter < 4; iter++) {
             bool ch = false;
-            if (rects_overlap(dx0, dy0, dx1, dy1, 0, 0, cv.w, TOP_BAR_H)) {
-                ch |= include_rect(0, 0, cv.w, TOP_BAR_H);
+            if (rects_overlap(dx0, dy0, dx1, dy1, tp_x - 14, TOP_PILL_Y - 8, tp_x + tp_w + 14, TOP_PILL_Y + TOP_PILL_H + 14)) {
+                ch |= include_rect(tp_x - 14, TOP_PILL_Y - 8, tp_w + 28, TOP_PILL_H + 22);
             }
-            if (rects_overlap(dx0, dy0, dx1, dy1, 0, cv.h - BOTTOM_BAR_H, cv.w, cv.h)) {
-                ch |= include_rect(0, cv.h - BOTTOM_BAR_H, cv.w, BOTTOM_BAR_H);
+            if (rects_overlap(dx0, dy0, dx1, dy1, dock.x - 28, dock.y - 36, dock.x + dock.w + 28, cv.h)) {
+                ch |= include_rect(dock.x - 28, dock.y - 36, dock.w + 56, cv.h - (dock.y - 36));
             }
-            if (menu_open && rects_overlap(dx0, dy0, dx1, dy1,
-                                           MENU_X - 4, MENU_Y - 4,
-                                           MENU_X + MENU_W + 12, MENU_Y + MENU_H + 12)) {
-                ch |= include_rect(MENU_X - 4, MENU_Y - 4, MENU_W + 16, MENU_H + 16);
+            if (drawer_open && rects_overlap(dx0, dy0, dx1, dy1, dr_x - 12, dr_y - 12, dr_x + DRAWER_W + 12, dr_y + DRAWER_H + 12)) {
+                ch |= include_rect(dr_x - 12, dr_y - 12, DRAWER_W + 24, DRAWER_H + 24);
             }
-            int32_t cal_x = cv.w - CAL_W - 6;
-            int32_t cal_y = TOP_BAR_H + 6;
-            if (cal_open && rects_overlap(dx0, dy0, dx1, dy1,
-                                          cal_x - 6, cal_y - 6,
-                                          cal_x + CAL_W + 14, cal_y + CAL_H + 14)) {
-                ch |= include_rect(cal_x - 6, cal_y - 6, CAL_W + 20, CAL_H + 20);
-            }
-            int32_t vol_btn_x = (cv.w - clk_btn_w - 6) - VOL_BTN_W - 6;
-            int32_t vol_x = iclamp(vol_btn_x + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
-            int32_t vol_y = TOP_BAR_H + 6;
-            if (vol_open && rects_overlap(dx0, dy0, dx1, dy1,
-                                        vol_x - 6, vol_y - 6,
-                                        vol_x + VOL_FLY_W + 14, vol_y + VOL_FLY_H + 14)) {
-                ch |= include_rect(vol_x - 6, vol_y - 6, VOL_FLY_W + 20, VOL_FLY_H + 20);
+            if (hub_open && rects_overlap(dx0, dy0, dx1, dy1, hub_x - 14, hub_y - 44, hub_x + HUB_W + 14, hub_y + HUB_H + 18)) {
+                ch |= include_rect(hub_x - 14, hub_y - 44, HUB_W + 28, HUB_H + 62);
             }
             for (int zi = 0; zi < z_count; zi++) {
                 const ClientWin& w = wins[z_order[zi]];
+                if (w.minimized) continue;
                 if (rects_overlap(dx0, dy0, dx1, dy1, w.x - 2, w.y, w.x + w.w + 2, w.y + TITLE_H)) {
                     ch |= include_rect(w.x - 2, w.y, w.w + 4, TITLE_H);
                 }
-                if (w.minimized) continue;
             }
             if (!ch) break;
         }
 
-        // Keep clip strictly on (dx0, dy0, dx1, dy1) through the entire frame
         cv.set_clip(dx0, dy0, dx1, dy1);
-        draw_wallpaper(cv, wall_buf);
+        cpos::ui::blit_wallpaper(cv, wall_buf);
 
         bool light_mode = (mode == cpos::ui::ThemeMode::Light);
-        uint32_t glass_slate = light_mode ? 0xD8E6F5u : 0x0E1A2Au;
-        uint8_t  glass_a = light_mode ? 145u : 160u;
-
-        // Derive all desktop chrome tints and glossy pills from the active theme + accent
-        uint32_t bar_tint = mix_rgb(glass_slate, pal.accent_primary, light_mode ? 75u : 90u);
-        uint32_t fly_tint = mix_rgb(light_mode ? 0xE6EFF8u : 0x0D1724u,
-                                    pal.accent_primary, light_mode ? 55u : 75u);
-        uint8_t  fly_a    = 185u;
+        uint32_t glass_slate = light_mode ? 0xE2ECF7u : 0x0C1320u;
+        uint32_t pill_tint   = mix_rgb(glass_slate, pal.accent_primary, light_mode ? 38u : 45u);
+        uint8_t  pill_a      = light_mode ? 175u : 178u;
+        uint32_t fly_tint    = mix_rgb(light_mode ? 0xEDF4FCu : 0x0B1220u, pal.accent_primary, light_mode ? 32u : 42u);
+        uint8_t  fly_a       = light_mode ? 192u : 196u;
 
         uint32_t act_top = mix_rgb(pal.accent_primary, 0xFFFFFFu, 120u);
         uint32_t act_mid = pal.accent_primary;
@@ -2212,62 +1712,61 @@ int main() {
         uint32_t act_bdr = mix_rgb(pal.accent_primary, 0xFFFFFFu, 155u);
 
         uint32_t hov_top = mix_rgb(pal.accent_primary, 0xFFFFFFu, 145u);
-        uint32_t hov_mid = mix_rgb(pal.accent_primary, light_mode ? 0xFFFFFFu : bar_tint,
-                                   light_mode ? 55u : 75u);
+        uint32_t hov_mid = mix_rgb(pal.accent_primary, light_mode ? 0xFFFFFFu : pill_tint, light_mode ? 55u : 75u);
         uint32_t hov_bot = mix_rgb(pal.accent_primary, 0x000000u, 95u);
         uint32_t hov_bdr = mix_rgb(pal.accent_primary, 0xFFFFFFu, 150u);
 
-        uint32_t run_base = mix_rgb(bar_tint, pal.accent_primary, 95u);
-        uint32_t run_top  = mix_rgb(run_base, 0xFFFFFFu, 95u);
-        uint32_t run_mid  = run_base;
-        uint32_t run_bot  = mix_rgb(run_base, 0x000000u, 80u);
-        uint32_t run_bdr  = mix_rgb(pal.accent_primary, 0xFFFFFFu, 115u);
+        uint32_t idle_top = mix_rgb(pill_tint, 0xFFFFFFu, light_mode ? 190u : 65u);
+        uint32_t idle_mid = mix_rgb(pill_tint, light_mode ? 0xFFFFFFu : 0x000000u, light_mode ? 95u : 25u);
+        uint32_t idle_bot = mix_rgb(pill_tint, 0x000000u, light_mode ? 35u : 90u);
+        uint32_t idle_bdr = mix_rgb(pill_tint, light_mode ? 0x000000u : 0xFFFFFFu, light_mode ? 70u : 95u);
 
-        uint32_t idle_top = mix_rgb(bar_tint, 0xFFFFFFu, light_mode ? 190u : 75u);
-        uint32_t idle_mid = mix_rgb(bar_tint, light_mode ? 0xFFFFFFu : 0x000000u,
-                                    light_mode ? 95u : 30u);
-        uint32_t idle_bot = mix_rgb(bar_tint, 0x000000u, light_mode ? 40u : 95u);
-        uint32_t idle_bdr = mix_rgb(bar_tint, light_mode ? 0x000000u : 0xFFFFFFu,
-                                    light_mode ? 80u : 105u);
-
-        uint32_t chrome_fg  = light_mode ? 0x0F1C2Bu : 0xFFFFFFu;
+        uint32_t chrome_fg  = light_mode ? 0x0F1C2Bu : 0xF8FAFCu;
         uint32_t chrome_dim = light_mode ? 0x4A6075u : 0x9CB2C9u;
-        uint32_t chrome_out = light_mode ? 0x8BA0B5u : 0x62778Du;
-        uint32_t accent_hi  = light_mode ? mix_rgb(pal.accent_primary, 0x000000u, 55u)
+        uint32_t chrome_out = light_mode ? 0x8BA0B5u : 0x5A7088u;
+        uint32_t accent_hi  = light_mode ? mix_rgb(pal.accent_primary, 0x000000u, 45u)
                                          : mix_rgb(pal.accent_primary, 0xFFFFFFu, 155u);
         uint32_t div_col    = light_mode ? 0x000000u : 0xFFFFFFu;
-        uint8_t  div_a      = light_mode ? 38u : 55u;
+        uint8_t  div_a      = light_mode ? 32u : 45u;
 
         auto draw_chrome_label = [&](int32_t lx, int32_t ly, const char* txt,
                                      uint32_t col, float sz, int32_t fb, bool on_accent = false) {
             if (!light_mode || on_accent) {
-                draw_shadow_label(cv, font_ptr, lx, ly, txt, col, sz, fb);
+                cpos::ui::draw_shadow_label(cv, font_ptr, lx, ly, txt, col, sz, fb);
             } else {
                 cpos::ui::draw_label(cv, font_ptr, lx, ly, txt, col, sz, fb);
             }
         };
 
-        // Desktop shortcuts
+        // 1. Desktop Icons
         for (int64_t i = 0; i < desk_count; i++) {
-            int32_t ix = 28, iy = TOP_BAR_H + 24 + (int32_t)i * 88;
+            int32_t ix = 26, iy = 58 + (int32_t)i * 88;
             bool is_dir = (desk_ents[i].type == cpos::sys::TYPE_DIR);
             bool is_cmd = !is_dir && ends_with_ci(desk_ents[i].name, ".cmd");
-            draw_soft_shadow(cv, ix, iy, 48, 48, false);
-            if (is_dir) {
-                draw_aero_pill(cv, ix, iy, 48, 48, 0xFFD87A, 0xD49428, 0x9C6210, 0xFFF0C0, 230, 7);
-            } else if (is_cmd) {
-                draw_aero_pill(cv, ix, iy, 48, 48, 0x7CF2A8, 0x20A858, 0x106B38, 0xC8FFDC, 230, 7);
-                draw_shadow_label(cv, font_ptr, ix + 10, iy + 15, ">_", 0xFFFFFF, 16.0f, 2);
-            } else {
-                draw_aero_pill(cv, ix, iy, 48, 48, 0x80C8FF, 0x2B7CD6, 0x164E94, 0xCFE8FF, 225, 7);
+            if (selected_desk == (int)i) {
+                cpos::ui::draw_aero_pill(cv, ix - 8, iy - 6, 72, 76,
+                                         hov_top, hov_mid, hov_bot, hov_bdr, 120, 10);
             }
-            draw_shadow_label(cv, font_ptr, ix, iy + 54, desk_ents[i].name, 0xF3F6FA, 13.0f, 1);
+            cpos::ui::draw_soft_shadow(cv, ix + 4, iy, 48, 48, false, 11);
+            if (is_dir) {
+                cpos::ui::draw_aero_pill(cv, ix + 4, iy, 48, 48, 0xFFD87A, 0xD49428, 0x9C6210, 0xFFF0C0, 235, 11);
+            } else if (is_cmd) {
+                cpos::ui::draw_aero_pill(cv, ix + 4, iy, 48, 48, 0x7CF2A8, 0x20A858, 0x106B38, 0xC8FFDC, 235, 11);
+                cpos::ui::draw_shadow_label(cv, font_ptr, ix + 16, iy + 15, ">_", 0xFFFFFFu, 16.0f, 2);
+            } else {
+                cpos::ui::draw_aero_pill(cv, ix + 4, iy, 48, 48, 0x80C8FF, 0x2B7CD6, 0x164E94, 0xCFE8FF, 235, 11);
+            }
+            int32_t lw = cpos::ui::measure_label(font_ptr, desk_ents[i].name, 12.5f, 1);
+            cpos::ui::draw_shadow_label(cv, font_ptr, ix + 28 - lw / 2, iy + 54,
+                                        desk_ents[i].name, 0xF8FAFCu, 12.5f, 1);
         }
 
-        // Snap live preview overlay
+        // 2. Snap Live Preview Overlay
         if (dragging >= 0 && snap_preview != 0) {
-            int32_t work_h = cv.h - TOP_BAR_H - BOTTOM_BAR_H;
-            int32_t px = 6, py = TOP_BAR_H + 6, pw = cv.w - 12, ph = work_h - 12;
+            int32_t work_top = TOP_PILL_Y + TOP_PILL_H + 8;
+            int32_t work_bot = cv.h - DOCK_H - DOCK_MARGIN_B - 8;
+            int32_t work_h = imax(160, work_bot - work_top);
+            int32_t px = 6, py = work_top, pw = cv.w - 12, ph = work_h;
             if (snap_preview == 1) {
                 pw = (cv.w / 2) - 10;
             } else if (snap_preview == 2) {
@@ -2280,7 +1779,7 @@ int main() {
             cv.draw_rect(px + 1, py + 1, pw - 2, ph - 2, pal.accent_primary);
         }
 
-        // Client windows in Z-order
+        // 3. Client Windows in Z-order
         int focus_slot = top_visible_slot();
         for (int zi = 0; zi < z_count; zi++) {
             int slot = z_order[zi];
@@ -2288,28 +1787,25 @@ int main() {
             if (w.minimized) continue;
             bool focused = (slot == focus_slot);
 
-            constexpr int32_t WIN_R = 7;
+            constexpr int32_t WIN_R = 9;
             int32_t fx = w.x - 2;
             int32_t fy = w.y;
             int32_t fw = w.w + 4;
             int32_t fh = TITLE_H + w.h + 2;
 
-            draw_soft_shadow(cv, fx, fy, fw, fh, focused);
+            cpos::ui::draw_soft_shadow(cv, fx, fy, fw, fh, focused, WIN_R);
 
-            // Frosted glass titlebar spanning the full aligned window width (fw)
-            uint32_t tb_tint = focused ? mix_rgb(glass_slate, pal.accent_primary, 115u) : glass_slate;
-            uint8_t  tb_a    = focused ? (light_mode ? 155u : 150u) : (light_mode ? 120u : 130u);
-            draw_aero_glass(cv, blur, fx, fy, fw, TITLE_H,
-                            tb_tint, tb_a, WIN_R, true, false, true, focused, false);
+            uint32_t tb_tint = focused ? mix_rgb(glass_slate, pal.accent_primary, 95u) : glass_slate;
+            uint8_t tb_a = focused ? (light_mode ? 165u : 162u) : (light_mode ? 130u : 138u);
+            cpos::ui::draw_aero_glass(cv, blur, fx, fy, fw, TITLE_H,
+                                      tb_tint, tb_a, WIN_R, true, false, true, focused, false);
 
-            // Subtle separator between glass titlebar and client area
-            cpos::ui::fill_alpha(cv, w.x, w.y + TITLE_H - 1, w.w, 1, 0x000000, 115);
+            cpos::ui::fill_alpha(cv, w.x, w.y + TITLE_H - 1, w.w, 1, 0x000000u, 115);
 
-            // Title text
-            uint32_t title_col = focused ? 0xFFFFFFu : 0xC8D6E6u;
-            draw_shadow_label(cv, font_ptr, w.x + 10, w.y + 8, w.title, title_col, 14.5f, 2);
+            uint32_t title_col = focused ? (light_mode ? 0x0F1C2Bu : 0xFFFFFFu)
+                                         : (light_mode ? 0x4A6075u : 0xC8D6E6u);
+            draw_chrome_label(w.x + 12, w.y + 8, w.title, title_col, 14.5f, 2, false);
 
-            // Minimize (-), Maximize/Restore ([]), and Close (x) buttons
             int32_t nbx = w.x + w.w - 98;
             int32_t mbx = w.x + w.w - 66;
             int32_t cbx = w.x + w.w - 34;
@@ -2318,20 +1814,20 @@ int main() {
             bool m_hov = (prev_close_hov == slot && prev_title_btn_hov == 1);
             bool c_hov = (prev_close_hov == slot && prev_title_btn_hov == 0);
 
-            draw_aero_pill(cv, nbx, bby, 28, 20,
-                           n_hov ? hov_top : idle_top,
-                           n_hov ? hov_mid : idle_mid,
-                           n_hov ? hov_bot : idle_bot,
-                           n_hov ? hov_bdr : idle_bdr,
-                           n_hov ? 225 : (focused ? 170 : 120), 4);
+            cpos::ui::draw_aero_pill(cv, nbx, bby, 28, 20,
+                                     n_hov ? hov_top : idle_top,
+                                     n_hov ? hov_mid : idle_mid,
+                                     n_hov ? hov_bot : idle_bot,
+                                     n_hov ? hov_bdr : idle_bdr,
+                                     n_hov ? 225 : (focused ? 170 : 120), 5);
             cv.fill_rect(nbx + 9, bby + 13, 10, 2, 0xFFFFFFu);
 
-            draw_aero_pill(cv, mbx, bby, 28, 20,
-                           m_hov ? hov_top : idle_top,
-                           m_hov ? hov_mid : idle_mid,
-                           m_hov ? hov_bot : idle_bot,
-                           m_hov ? hov_bdr : idle_bdr,
-                           m_hov ? 225 : (focused ? 170 : 120), 4);
+            cpos::ui::draw_aero_pill(cv, mbx, bby, 28, 20,
+                                     m_hov ? hov_top : idle_top,
+                                     m_hov ? hov_mid : idle_mid,
+                                     m_hov ? hov_bot : idle_bot,
+                                     m_hov ? hov_bdr : idle_bdr,
+                                     m_hov ? 225 : (focused ? 170 : 120), 5);
             if (w.snap_state == 3) {
                 cv.draw_rect(mbx + 11, bby + 5, 8, 6, 0xFFFFFFu);
                 cv.draw_rect(mbx + 8, bby + 8, 8, 6, 0xFFFFFFu);
@@ -2341,511 +1837,423 @@ int main() {
             }
 
             if (focused || c_hov) {
-                draw_aero_pill(cv, cbx, bby, 28, 20,
-                               c_hov ? 0xFF8A8A : 0xE66464,
-                               c_hov ? 0xE03030 : 0xB82828,
-                               c_hov ? 0xA81414 : 0x821414,
-                               0xFFCCCC, 235, 4);
+                cpos::ui::draw_aero_pill(cv, cbx, bby, 28, 20,
+                                         c_hov ? 0xFF8A8A : 0xE66464,
+                                         c_hov ? 0xE03030 : 0xB82828,
+                                         c_hov ? 0xA81414 : 0x821414,
+                                         0xFFCCCC, 235, 5);
             } else {
-                draw_aero_pill(cv, cbx, bby, 28, 20,
-                               0x7A8C9E, 0x4A5B6E, 0x2C3846, 0xA8BCD0, 170, 4);
+                cpos::ui::draw_aero_pill(cv, cbx, bby, 28, 20,
+                                         0x7A8C9E, 0x4A5B6E, 0x2C3846, 0xA8BCD0, 170, 5);
             }
-            draw_shadow_label(cv, font_ptr, cbx + 10, bby + 2, "x", 0xFFFFFF, 14.0f, 2);
+            cpos::ui::draw_shadow_label(cv, font_ptr, cbx + 10, bby + 2, "x", 0xFFFFFFu, 14.0f, 2);
 
-            // Client surface clipped cleanly to the rounded bottom corners
             blit_surface_rounded(cv, w.pixels, w.x, w.y + TITLE_H, w.w, w.h, TITLE_H, WIN_R);
-
-            // Single continuous rounded Aero glass border around top, sides, and bottom
             draw_window_frame_border(cv, fx, fy, fw, fh, WIN_R, focused, pal.accent_primary);
         }
 
-        // Top Bar
-        if (rects_overlap(dx0, dy0, dx1, dy1, 0, 0, cv.w, TOP_BAR_H)) {
-            draw_aero_glass(cv, blur, 0, 0, cv.w, TOP_BAR_H,
-                            bar_tint, glass_a, 0, false, false, true, false, false);
-            cpos::ui::fill_alpha(cv, 0, 0, cv.w, 1, 0xFFFFFF, 95);
-            cpos::ui::fill_alpha(cv, 0, TOP_BAR_H - 2, cv.w, 1, 0xFFFFFF, 45);
-            cpos::ui::fill_alpha(cv, 0, TOP_BAR_H - 1, cv.w, 1, 0x000000, 140);
-
-            // Logo launcher button
-            if (menu_open) {
-                draw_aero_pill(cv, LOGO_BTN_X, LOGO_BTN_Y, LOGO_BTN_W, LOGO_BTN_H,
-                               act_top, act_mid, act_bot, act_bdr, 220, 6);
-            } else if (prev_logo_hov) {
-                draw_aero_pill(cv, LOGO_BTN_X, LOGO_BTN_Y, LOGO_BTN_W, LOGO_BTN_H,
-                               hov_top, hov_mid, hov_bot, hov_bdr, 175, 6);
-            } else {
-                draw_aero_pill(cv, LOGO_BTN_X, LOGO_BTN_Y, LOGO_BTN_W, LOGO_BTN_H,
-                               idle_top, idle_mid, idle_bot, idle_bdr, 80, 6);
-            }
-
-            if (logo_img.valid()) {
-                int32_t lx = LOGO_BTN_X + (LOGO_BTN_W - logo_img.width) / 2;
-                int32_t ly = LOGO_BTN_Y + (LOGO_BTN_H - logo_img.height) / 2;
-                cpos::ui::draw_bitmap(cv, logo_img, lx, ly);
-            } else {
-                draw_fallback_logo(cv, LOGO_BTN_X + (LOGO_BTN_W - 24) / 2,
-                                   LOGO_BTN_Y + (LOGO_BTN_H - 24) / 2);
-            }
-
-            // Larger time-only Aero pill (click to open Clock & Calendar flyout)
-            cpos::sys::RtcTime loc = get_local_time();
-            char time_str[24];
-            format_time_only(loc, use_24h, false, time_str, sizeof(time_str));
-            int32_t tw = cpos::ui::measure_label(font_ptr, time_str, 16.0f, 2);
-            clk_btn_w = tw + 22;
-            int32_t clk_btn_x = cv.w - clk_btn_w - 6;
-
-            // Audio tray pill (anchored 6px left of the clock pill)
-            int32_t vol_btn_x = clk_btn_x - VOL_BTN_W - 6;
-            if (vol_open) {
-                draw_aero_pill(cv, vol_btn_x, LOGO_BTN_Y, VOL_BTN_W, LOGO_BTN_H,
-                                act_top, act_mid, act_bot, act_bdr, 220, 6);
-            } else if (prev_vol_hov) {
-                draw_aero_pill(cv, vol_btn_x, LOGO_BTN_Y, VOL_BTN_W, LOGO_BTN_H,
-                                hov_top, hov_mid, hov_bot, hov_bdr, 175, 6);
-            } else {
-                draw_aero_pill(cv, vol_btn_x, LOGO_BTN_Y, VOL_BTN_W, LOGO_BTN_H,
-                                idle_top, idle_mid, idle_bot, idle_bdr, 75, 6);
-            }
+        // 4. Slim Floating Top Status Pill
+        if (rects_overlap(dx0, dy0, dx1, dy1, tp_x - 14, TOP_PILL_Y - 8, tp_x + tp_w + 14, TOP_PILL_Y + TOP_PILL_H + 14)) {
+            cpos::ui::draw_soft_shadow(cv, tp_x, TOP_PILL_Y, tp_w, TOP_PILL_H, drawer_open, 16);
+            uint32_t tp_col = (drawer_open || prev_top_hov) ? mix_rgb(pill_tint, pal.accent_primary, 65u) : pill_tint;
+            cpos::ui::draw_aero_glass(cv, blur, tp_x, TOP_PILL_Y, tp_w, TOP_PILL_H,
+                                      tp_col, pill_a, 16, true, true, true, false, true);
 
             int vidx = pick_vol_icon(audio);
+            int32_t ix = tp_x + 16;
             if (vol_icons[vidx].valid()) {
-                int32_t ix = vol_btn_x + (VOL_BTN_W - vol_icons[vidx].width) / 2;
-                int32_t iy = LOGO_BTN_Y + (LOGO_BTN_H - vol_icons[vidx].height) / 2;
+                int32_t iy = TOP_PILL_Y + (TOP_PILL_H - vol_icons[vidx].height) / 2;
                 cpos::ui::draw_bitmap(cv, vol_icons[vidx], ix, iy);
             } else {
-                draw_fallback_vol_icon(cv, vidx,
-                                        vol_btn_x + (VOL_BTN_W - 20) / 2,
-                                        LOGO_BTN_Y + (LOGO_BTN_H - 20) / 2);
+                draw_fallback_vol_icon(cv, vidx, ix, TOP_PILL_Y + 6, light_mode);
             }
 
-            bool clk_lit = (cal_open || prev_clock_hov);
-            if (cal_open) {
-                draw_aero_pill(cv, clk_btn_x, LOGO_BTN_Y, clk_btn_w, LOGO_BTN_H,
-                               act_top, act_mid, act_bot, act_bdr, 220, 6);
-            } else if (prev_clock_hov) {
-                draw_aero_pill(cv, clk_btn_x, LOGO_BTN_Y, clk_btn_w, LOGO_BTN_H,
-                               hov_top, hov_mid, hov_bot, hov_bdr, 175, 6);
-            } else {
-                draw_aero_pill(cv, clk_btn_x, LOGO_BTN_Y, clk_btn_w, LOGO_BTN_H,
-                               idle_top, idle_mid, idle_bot, idle_bdr, 75, 6);
-            }
-            draw_chrome_label(clk_btn_x + 11, LOGO_BTN_Y + 6,
-                              time_str, clk_lit ? 0xFFFFFFu : chrome_fg, 16.0f, 2, clk_lit);
-        }
-
-        // Floating Aero Glass Launcher Menu
-        if (menu_open && rects_overlap(dx0, dy0, dx1, dy1,
-                                       MENU_X - 4, MENU_Y - 4,
-                                       MENU_X + MENU_W + 12, MENU_Y + MENU_H + 12)) {
-            draw_soft_shadow(cv, MENU_X, MENU_Y, MENU_W, MENU_H, true);
-            draw_aero_glass(cv, blur, MENU_X, MENU_Y, MENU_W, MENU_H,
-                            fly_tint, fly_a, 8, true, true, false, true, true);
-
-            draw_chrome_label(MENU_X + 16, MENU_Y + 14, active_user, chrome_fg, 15.0f, 2);
-            cpos::ui::fill_alpha(cv, MENU_X + 12, MENU_Y + 38, MENU_W - 24, 1, div_col, div_a);
-
-            struct Tile {
-                int32_t ox;
-                const char* tag;
-                uint32_t top, mid, bot, bdr;
-            };
-            Tile tiles[4] = {
-                { 12,  "FM",   0x6AC0FF, 0x2478CF, 0x18579E, 0xB8E2FF }, // Blue
-                { 78,  "TERM", 0xFFD87A, 0xD49428, 0xA86B14, 0xFFF0C2 }, // Gold
-                { 144, "SET",  0x7DE38C, 0x2D9E4D, 0x1D7536, 0xC6F6CE }, // Green
-                { 210, "INFO", 0xD8E4F0, 0x7A8E9E, 0x4A5B6B, 0xEEF5FC }  // Silver
-            };
-            for (int t = 0; t < 4; t++) {
-                int32_t tx = MENU_X + tiles[t].ox;
-                int32_t ty = MENU_Y + 48;
-                bool hov = hit(mx, my, tx, ty, 58, 58);
-                if (hov) {
-                    draw_aero_pill(cv, tx, ty, 58, 58,
-                                   act_top, act_mid, act_bot, act_bdr, 215, 7);
-                } else {
-                    draw_aero_pill(cv, tx, ty, 58, 58,
-                                   idle_top, idle_mid, idle_bot, idle_bdr, 120, 7);
-                }
-                draw_aero_pill(cv, tx + 13, ty + 8, 32, 26,
-                               tiles[t].top, tiles[t].mid, tiles[t].bot, tiles[t].bdr, 235, 5);
-                int32_t tw = cpos::ui::measure_label(font_ptr, tiles[t].tag, 12.0f, 1);
-                draw_chrome_label(tx + (58 - tw) / 2, ty + 39,
-                                  tiles[t].tag, hov ? 0xFFFFFFu : chrome_fg, 12.0f, 1, hov);
-            }
-
-            {
-                int32_t tx = MENU_X + 12;
-                int32_t ty = MENU_Y + 114;
-                bool hov = hit(mx, my, tx, ty, 58, 58);
-                if (hov) {
-                    draw_aero_pill(cv, tx, ty, 58, 58, act_top, act_mid, act_bot, act_bdr, 215, 7);
-                } else {
-                    draw_aero_pill(cv, tx, ty, 58, 58, idle_top, idle_mid, idle_bot, idle_bdr, 120, 7);
-                }
-                draw_aero_pill(cv, tx + 13, ty + 8, 32, 26, 0x7CF2E8, 0x1DA8A0, 0x106B68, 0xC8FFF8, 235, 5);
-                int32_t tw = cpos::ui::measure_label(font_ptr, "MON", 12.0f, 1);
-                draw_chrome_label(tx + (58 - tw) / 2, ty + 39, "MON", hov ? 0xFFFFFFu : chrome_fg, 12.0f, 1, hov);
-            }
-
-            struct Tile2 {
-                int32_t ox;
-                const char* tag;
-                uint32_t top, mid, bot, bdr;
-            };
-            Tile2 row2[2] = {
-                { 78,  "EDIT", 0xC8A8FF, 0x7A4CE0, 0x4E28A8, 0xEAD8FF },
-                { 144, "CALC", 0xFFB088, 0xE06830, 0xA84214, 0xFFE0CC }
-            };
-            for (int t = 0; t < 2; t++) {
-                int32_t tx = MENU_X + row2[t].ox;
-                int32_t ty = MENU_Y + 114;
-                bool hov = hit(mx, my, tx, ty, 58, 58);
-                if (hov) {
-                    draw_aero_pill(cv, tx, ty, 58, 58, act_top, act_mid, act_bot, act_bdr, 215, 7);
-                } else {
-                    draw_aero_pill(cv, tx, ty, 58, 58, idle_top, idle_mid, idle_bot, idle_bdr, 120, 7);
-                }
-                draw_aero_pill(cv, tx + 13, ty + 8, 32, 26,
-                               row2[t].top, row2[t].mid, row2[t].bot, row2[t].bdr, 235, 5);
-                int32_t tw = cpos::ui::measure_label(font_ptr, row2[t].tag, 12.0f, 1);
-                draw_chrome_label(tx + (58 - tw) / 2, ty + 39, row2[t].tag,
-                                  hov ? 0xFFFFFFu : chrome_fg, 12.0f, 1, hov);
-            }
-
-            if (power_open) {
-                int32_t py = MENU_Y + MENU_H - 40 - 96;
-                uint32_t pop_bg  = mix_rgb(light_mode ? 0xF0F6FCu : 0x070E17u, pal.accent_primary, 45u);
-                uint32_t pop_bdr = mix_rgb(pal.accent_primary, light_mode ? 0x000000u : 0xFFFFFFu, 75u);
-                cpos::ui::fill_alpha(cv, MENU_X + 6, py, MENU_W - 12, 96, pop_bg, 200);
-                cv.draw_rect(MENU_X + 6, py, MENU_W - 12, 96, pop_bdr);
-                const char* pitems[3] = { "Shut Down", "Restart", "Log Out" };
-                for (int p = 0; p < 3; p++) {
-                    int32_t ry = py + p * 32;
-                    bool ph = hit(mx, my, MENU_X + 6, ry, MENU_W - 12, 32);
-                    if (ph) {
-                        draw_aero_pill(cv, MENU_X + 8, ry + 2, MENU_W - 16, 28,
-                                       act_top, act_mid, act_bot, act_bdr, 210, 4);
-                    }
-                    draw_chrome_label(MENU_X + 18, ry + 8, pitems[p],
-                                      ph ? 0xFFFFFFu : chrome_fg, 14.0f, 2, ph);
-                }
-            }
-
-            int32_t pbtn_y = MENU_Y + MENU_H - 40;
-            bool phov = hit(mx, my, MENU_X, pbtn_y, MENU_W, 40);
-            bool plit = (power_open || phov);
-            if (power_open) {
-                draw_aero_pill(cv, MENU_X + 6, pbtn_y + 4, MENU_W - 12, 32,
-                               act_top, act_mid, act_bot, act_bdr, 215, 5);
-            } else if (phov) {
-                draw_aero_pill(cv, MENU_X + 6, pbtn_y + 4, MENU_W - 12, 32,
-                               hov_top, hov_mid, hov_bot, hov_bdr, 185, 5);
-            } else {
-                draw_aero_pill(cv, MENU_X + 6, pbtn_y + 4, MENU_W - 12, 32,
-                               idle_top, idle_mid, idle_bot, idle_bdr, 135, 5);
-            }
-            draw_chrome_label(MENU_X + 18, pbtn_y + 12, "Power Options",
-                              plit ? 0xFFFFFFu : chrome_fg, 14.0f, 2, plit);
-        }
-
-        // Floating Aero Glass Clock & Calendar Flyout
-        int32_t cal_x = cv.w - CAL_W - 6;
-        int32_t cal_y = TOP_BAR_H + 6;
-        if (cal_open && rects_overlap(dx0, dy0, dx1, dy1,
-                                      cal_x - 6, cal_y - 6,
-                                      cal_x + CAL_W + 14, cal_y + CAL_H + 14)) {
-            draw_soft_shadow(cv, cal_x, cal_y, CAL_W, CAL_H, true);
-            draw_aero_glass(cv, blur, cal_x, cal_y, CAL_W, CAL_H,
-                            fly_tint, fly_a, 8, true, true, false, true, true);
+            cpos::ui::fill_alpha(cv, tp_x + 46, TOP_PILL_Y + 9, 1, 14, div_col, div_a + 18);
 
             cpos::sys::RtcTime loc = get_local_time();
+            char tstr[24];
+            cpos::ui::format_time_only(loc, use_24h, false, tstr, sizeof(tstr));
+            draw_chrome_label(tp_x + 57, TOP_PILL_Y + 8, tstr, chrome_fg, 13.5f, 1);
+        }
 
-            // Enlarged live clock with seconds
+        // 5. Control Center Drawer
+        if (drawer_open && rects_overlap(dx0, dy0, dx1, dy1, dr_x - 12, dr_y - 12, dr_x + DRAWER_W + 12, dr_y + DRAWER_H + 12)) {
+            cpos::ui::draw_soft_shadow(cv, dr_x, dr_y, DRAWER_W, DRAWER_H, true, 16);
+            cpos::ui::draw_aero_glass(cv, blur, dr_x, dr_y, DRAWER_W, DRAWER_H,
+                                      fly_tint, fly_a, 16, true, true, false, true, true);
+
+            cpos::sys::RtcTime loc = get_local_time();
             char big_time[24];
-            format_time_only(loc, use_24h, true, big_time, sizeof(big_time));
-            draw_chrome_label(cal_x + 16, cal_y + 12, big_time, chrome_fg, 28.0f, 3);
+            cpos::ui::format_time_only(loc, use_24h, true, big_time, sizeof(big_time));
+            draw_chrome_label(dr_x + 16, dr_y + 12, big_time, chrome_fg, 25.0f, 3);
 
-            // Full date beneath clock (tinted to accent)
             char date_str[48];
-            format_long_date(loc, date_str, sizeof(date_str));
-            draw_chrome_label(cal_x + 16, cal_y + 47, date_str, accent_hi, 13.5f, 1);
+            cpos::ui::format_long_date(loc, date_str, sizeof(date_str));
+            draw_chrome_label(dr_x + 16, dr_y + 44, date_str, accent_hi, 12.5f, 1);
 
-            cpos::ui::fill_alpha(cv, cal_x + 14, cal_y + 72, CAL_W - 28, 1, div_col, div_a);
+            cpos::ui::fill_alpha(cv, dr_x + 14, dr_y + 66, DRAWER_W - 28, 1, div_col, div_a);
 
-            // Month navigation header (<  December 2026  >)
-            int32_t nav_y = cal_y + 82;
-            bool prev_hov = hit(mx, my, cal_x + 14, nav_y, 26, 24);
-            bool next_hov = hit(mx, my, cal_x + CAL_W - 40, nav_y, 26, 24);
-
-            if (prev_hov) {
-                draw_aero_pill(cv, cal_x + 14, nav_y, 26, 24,
-                               act_top, act_mid, act_bot, act_bdr, 215, 5);
+            draw_chrome_label(dr_x + 16, dr_y + 76, "Volume", chrome_fg, 14.0f, 2);
+            char status_str[16] = {};
+            int sp = 0;
+            uint32_t status_col = accent_hi;
+            if (!audio.online) {
+                str_append(status_str, sp, sizeof(status_str), "Offline");
+                status_col = 0xFFC436u;
+            } else if (audio.muted || audio.volume == 0) {
+                str_append(status_str, sp, sizeof(status_str), "Muted");
+                status_col = 0xF87171u;
             } else {
-                draw_aero_pill(cv, cal_x + 14, nav_y, 26, 24,
-                               idle_top, idle_mid, idle_bot, idle_bdr, 130, 5);
+                u32_append(status_str, sp, sizeof(status_str), (uint32_t)audio.volume, false);
+                str_append(status_str, sp, sizeof(status_str), "%");
             }
-            draw_chrome_label(cal_x + 23, nav_y + 4, "<",
-                              prev_hov ? 0xFFFFFFu : chrome_fg, 14.0f, 2, prev_hov);
+            int32_t sw_lbl = cpos::ui::measure_label(font_ptr, status_str, 13.5f, 1);
+            draw_chrome_label(dr_x + DRAWER_W - sw_lbl - 16, dr_y + 76, status_str, status_col, 13.5f, 1);
 
-            if (next_hov) {
-                draw_aero_pill(cv, cal_x + CAL_W - 40, nav_y, 26, 24,
-                               act_top, act_mid, act_bot, act_bdr, 215, 5);
+            int32_t slider_x = dr_x + 58;
+            int32_t slider_y = dr_y + 102;
+            int32_t slider_w = DRAWER_W - 74;
+
+            if (audio.online) {
+                bool mute_hov = hit(mx, my, dr_x + 14, slider_y, 34, 26);
+                if (audio.muted) {
+                    cpos::ui::draw_aero_pill(cv, dr_x + 14, slider_y, 34, 26,
+                                             0xE86868, 0xB82828, 0x821414, 0xFFCCCC, 210, 7);
+                } else if (mute_hov) {
+                    cpos::ui::draw_aero_pill(cv, dr_x + 14, slider_y, 34, 26,
+                                             hov_top, hov_mid, hov_bot, hov_bdr, 185, 7);
+                } else {
+                    cpos::ui::draw_aero_pill(cv, dr_x + 14, slider_y, 34, 26,
+                                             idle_top, idle_mid, idle_bot, idle_bdr, 130, 7);
+                }
+                int vidx = pick_vol_icon(audio);
+                if (vol_icons[vidx].valid()) {
+                    cpos::ui::draw_bitmap(cv, vol_icons[vidx],
+                                          dr_x + 14 + (34 - vol_icons[vidx].width) / 2,
+                                          slider_y + (26 - vol_icons[vidx].height) / 2);
+                } else {
+                    draw_fallback_vol_icon(cv, vidx, dr_x + 21, slider_y + 3, light_mode && !audio.muted);
+                }
+
+                int32_t track_y = slider_y + 9;
+                cpos::ui::draw_aero_pill(cv, slider_x, track_y, slider_w, 8,
+                                         light_mode ? 0x9CB0C4 : 0x0A121C,
+                                         light_mode ? 0xB4C6D8 : 0x101C2A,
+                                         light_mode ? 0xCFDCE8 : 0x1A2A3C,
+                                         idle_bdr, 200, 4);
+                int32_t eff_vol = audio.muted ? 0 : audio.volume;
+                int32_t fill_w = (eff_vol * slider_w) / 100;
+                if (fill_w >= 6) {
+                    cpos::ui::draw_aero_pill(cv, slider_x, track_y, fill_w, 8,
+                                             act_top, act_mid, act_bot, act_bdr, 235, 4);
+                }
+                int32_t knob_x = slider_x + (eff_vol * (slider_w - 14)) / 100;
+                int32_t knob_y = slider_y + 3;
+                bool khov = vol_dragging || hit(mx, my, knob_x - 3, knob_y - 2, 20, 24);
+                cpos::ui::draw_aero_pill(cv, knob_x, knob_y, 14, 20,
+                                         khov ? act_top : 0xF2F7FC,
+                                         khov ? act_mid : 0xB8CCE0,
+                                         khov ? act_bot : 0x7A94AE,
+                                         khov ? act_bdr : 0xFFFFFF, 245, 5);
             } else {
-                draw_aero_pill(cv, cal_x + CAL_W - 40, nav_y, 26, 24,
-                               idle_top, idle_mid, idle_bot, idle_bdr, 130, 5);
+                draw_chrome_label(dr_x + 16, dr_y + 107, "No audio driver loaded", chrome_dim, 12.5f, 1);
+                bool rhov = hit(mx, my, dr_x + DRAWER_W - 84, dr_y + 102, 70, 26);
+                cpos::ui::draw_aero_pill(cv, dr_x + DRAWER_W - 84, dr_y + 102, 70, 26,
+                                         rhov ? act_top : idle_top, rhov ? act_mid : idle_mid,
+                                         rhov ? act_bot : idle_bot, rhov ? act_bdr : idle_bdr,
+                                         rhov ? 220 : 145, 6);
+                int32_t rw = cpos::ui::measure_label(font_ptr, "Retry", 12.5f, 1);
+                draw_chrome_label(dr_x + DRAWER_W - 84 + (70 - rw) / 2, dr_y + 108,
+                                  "Retry", rhov ? 0xFFFFFFu : chrome_fg, 12.5f, 1, rhov);
             }
-            draw_chrome_label(cal_x + CAL_W - 31, nav_y + 4, ">",
-                              next_hov ? 0xFFFFFFu : chrome_fg, 14.0f, 2, next_hov);
+
+            cpos::ui::fill_alpha(cv, dr_x + 14, dr_y + 138, DRAWER_W - 28, 1, div_col, div_a);
+
+            {
+                int32_t tx = dr_x + 14, ty = dr_y + 148, tw = DRAWER_W - 28, th = 30;
+                bool thov = hit(mx, my, tx, ty, tw, th);
+                cpos::ui::draw_aero_pill(cv, tx, ty, tw, th,
+                                         thov ? hov_top : idle_top, thov ? hov_mid : idle_mid,
+                                         thov ? hov_bot : idle_bot, thov ? hov_bdr : idle_bdr,
+                                         thov ? 200 : 140, 8);
+                const char* tlbl = light_mode ? "Switch to Smoked Dark Glass" : "Switch to Frosted Light Glass";
+                int32_t lw = cpos::ui::measure_label(font_ptr, tlbl, 12.5f, 1);
+                draw_chrome_label(tx + (tw - lw) / 2, ty + 8, tlbl,
+                                  thov ? 0xFFFFFFu : chrome_fg, 12.5f, 1, thov);
+            }
+
+            cpos::ui::fill_alpha(cv, dr_x + 14, dr_y + 188, DRAWER_W - 28, 1, div_col, div_a);
+
+            int32_t nav_y = dr_y + 198;
+            bool phov = hit(mx, my, dr_x + 14, nav_y, 26, 24);
+            bool nhov = hit(mx, my, dr_x + DRAWER_W - 40, nav_y, 26, 24);
+            cpos::ui::draw_aero_pill(cv, dr_x + 14, nav_y, 26, 24,
+                                     phov ? act_top : idle_top, phov ? act_mid : idle_mid,
+                                     phov ? act_bot : idle_bot, phov ? act_bdr : idle_bdr,
+                                     phov ? 215 : 130, 5);
+            draw_chrome_label(dr_x + 23, nav_y + 4, "<", phov ? 0xFFFFFFu : chrome_fg, 13.5f, 1, phov);
+
+            cpos::ui::draw_aero_pill(cv, dr_x + DRAWER_W - 40, nav_y, 26, 24,
+                                     nhov ? act_top : idle_top, nhov ? act_mid : idle_mid,
+                                     nhov ? act_bot : idle_bot, nhov ? act_bdr : idle_bdr,
+                                     nhov ? 215 : 130, 5);
+            draw_chrome_label(dr_x + DRAWER_W - 31, nav_y + 4, ">", nhov ? 0xFFFFFFu : chrome_fg, 13.5f, 1, nhov);
 
             char my_str[32];
             format_month_year(cal_view_year, cal_view_month, my_str, sizeof(my_str));
-            int32_t my_w = cpos::ui::measure_label(font_ptr, my_str, 14.5f, 2);
-            bool title_hov = hit(mx, my, cal_x + 44, nav_y, CAL_W - 88, 24);
-            draw_chrome_label(cal_x + (CAL_W - my_w) / 2, nav_y + 4,
-                              my_str, title_hov ? accent_hi : chrome_fg, 14.5f, 2);
+            int32_t my_w = cpos::ui::measure_label(font_ptr, my_str, 14.0f, 2);
+            bool mt_hov = hit(mx, my, dr_x + 44, nav_y, DRAWER_W - 88, 24);
+            draw_chrome_label(dr_x + (DRAWER_W - my_w) / 2, nav_y + 4,
+                              my_str, mt_hov ? accent_hi : chrome_fg, 14.0f, 2);
 
-            // Weekday column headers
             static constexpr const char* WD[7] = { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };
-            int32_t grid_x = cal_x + 13;
-            int32_t col_w = 38;
-            int32_t wd_y = cal_y + 114;
+            int32_t grid_x = dr_x + 14;
+            int32_t col_w = 40;
             for (int c = 0; c < 7; c++) {
-                int32_t ww = cpos::ui::measure_label(font_ptr, WD[c], 12.5f, 1);
-                draw_chrome_label(grid_x + c * col_w + (col_w - ww) / 2, wd_y,
-                                  WD[c], chrome_dim, 12.5f, 1);
+                int32_t ww = cpos::ui::measure_label(font_ptr, WD[c], 12.0f, 1);
+                draw_chrome_label(grid_x + c * col_w + (col_w - ww) / 2, dr_y + 230, WD[c], chrome_dim, 12.0f, 1);
             }
 
-            // 6x7 Month calendar grid
-            int first_dow = cal_day_of_week(cal_view_year, cal_view_month, 1);
-            int cur_days  = cal_days_in_month(cal_view_year, cal_view_month);
+            int first_dow = cpos::ui::cal_day_of_week(cal_view_year, cal_view_month, 1);
+            int cur_days = cpos::ui::cal_days_in_month(cal_view_year, cal_view_month);
             int prev_m = (cal_view_month == 1) ? 12 : (cal_view_month - 1);
             int prev_y = (cal_view_month == 1) ? (cal_view_year - 1) : cal_view_year;
-            int prev_days = cal_days_in_month(prev_y, prev_m);
+            int prev_days = cpos::ui::cal_days_in_month(prev_y, prev_m);
 
-            int32_t grid_y = cal_y + 136;
+            int32_t grid_y = dr_y + 252;
             int32_t row_h = 28;
             for (int cell = 0; cell < 42; cell++) {
                 int r = cell / 7;
                 int c = cell % 7;
                 int day_num = cell - first_dow + 1;
                 bool in_month = true;
-                if (day_num < 1) {
-                    day_num = prev_days + day_num;
-                    in_month = false;
-                } else if (day_num > cur_days) {
-                    day_num = day_num - cur_days;
-                    in_month = false;
-                }
+                if (day_num < 1) { day_num = prev_days + day_num; in_month = false; }
+                else if (day_num > cur_days) { day_num -= cur_days; in_month = false; }
 
                 int32_t cx = grid_x + c * col_w;
                 int32_t cy = grid_y + r * row_h;
-                bool is_today = in_month &&
-                                (cal_view_year == (int)loc.year) &&
-                                (cal_view_month == (int)loc.month) &&
-                                (day_num == (int)loc.day);
+                bool is_today = in_month && cal_view_year == (int)loc.year &&
+                                cal_view_month == (int)loc.month && day_num == (int)loc.day;
                 bool cell_hov = hit(mx, my, cx + 2, cy + 1, col_w - 4, row_h - 3);
                 bool cell_lit = is_today || (cell_hov && in_month);
 
                 if (is_today) {
-                    draw_aero_pill(cv, cx + 2, cy + 1, col_w - 4, row_h - 3,
-                                   act_top, act_mid, act_bot, act_bdr, 235, 5);
+                    cpos::ui::draw_aero_pill(cv, cx + 2, cy + 1, col_w - 4, row_h - 3,
+                                             act_top, act_mid, act_bot, act_bdr, 235, 6);
                 } else if (cell_hov && in_month) {
-                    draw_aero_pill(cv, cx + 2, cy + 1, col_w - 4, row_h - 3,
-                                   hov_top, hov_mid, hov_bot, hov_bdr, 155, 5);
+                    cpos::ui::draw_aero_pill(cv, cx + 2, cy + 1, col_w - 4, row_h - 3,
+                                             hov_top, hov_mid, hov_bot, hov_bdr, 150, 6);
                 }
-
-                char dstr[4];
+                char dstr[4] = {};
                 int dp = 0;
                 u32_append(dstr, dp, sizeof(dstr), (uint32_t)day_num, false);
-                int32_t dw = cpos::ui::measure_label(font_ptr, dstr, 13.5f, 1);
+                int32_t dw = cpos::ui::measure_label(font_ptr, dstr, 13.0f, 1);
                 uint32_t dcol = cell_lit ? 0xFFFFFFu : (in_month ? chrome_fg : chrome_out);
-                draw_chrome_label(cx + (col_w - dw) / 2, cy + 6, dstr, dcol, 13.5f, 1, cell_lit);
+                draw_chrome_label(cx + (col_w - dw) / 2, cy + 6, dstr, dcol, 13.0f, 1, cell_lit);
             }
         }
 
-        // Floating Aero Glass Volume Flyout
-        {
-            int32_t vol_btn_x = (cv.w - clk_btn_w - 6) - VOL_BTN_W - 6;
-            int32_t vol_x = iclamp(vol_btn_x + VOL_BTN_W - VOL_FLY_W, 6, cv.w - VOL_FLY_W - 6);
-            int32_t vol_y = TOP_BAR_H + 6;
+        // 6. Centered Two-Column Main Menu Hub
+        if (hub_open && rects_overlap(dx0, dy0, dx1, dy1, hub_x - 14, hub_y - 44, hub_x + HUB_W + 14, hub_y + HUB_H + 18)) {
+            cpos::ui::draw_soft_shadow(cv, hub_x, hub_y, HUB_W, HUB_H, true, 18);
+            cpos::ui::draw_aero_glass(cv, blur, hub_x, hub_y, HUB_W, HUB_H,
+                                      fly_tint, fly_a, 18, true, true, false, true, true);
 
-            if (vol_open && rects_overlap(dx0, dy0, dx1, dy1,
-                                        vol_x - 6, vol_y - 6,
-                                        vol_x + VOL_FLY_W + 14, vol_y + VOL_FLY_H + 14)) {
-                draw_soft_shadow(cv, vol_x, vol_y, VOL_FLY_W, VOL_FLY_H, true);
-                draw_aero_glass(cv, blur, vol_x, vol_y, VOL_FLY_W, VOL_FLY_H,
-                                fly_tint, fly_a, 8, true, true, false, true, true);
+            cpos::ui::draw_profile_tile(cv, hub_x + (HUB_W - 68) / 2, hub_y - 34, 68, 16,
+                                        &user_avatar, false, false);
+            int32_t uw = cpos::ui::measure_label(font_ptr, active_user, 15.5f, 2);
+            draw_chrome_label(hub_x + (HUB_W - uw) / 2, hub_y + 40, active_user, chrome_fg, 15.5f, 2);
 
-                // Header: "Volume" + live percentage or status
-                draw_chrome_label(vol_x + 14, vol_y + 13, "Volume", chrome_fg, 15.0f, 2);
+            cpos::ui::fill_alpha(cv, hub_x + 18, hub_y + 66, HUB_W - 36, 1, div_col, div_a);
+            cpos::ui::fill_alpha(cv, hub_x + HUB_W / 2, hub_y + 78, 1, HUB_H - 144, div_col, div_a);
 
-                char status_str[16];
-                int sp = 0;
-                status_str[0] = '\0';
-                uint32_t status_col = accent_hi;
-                if (!audio.online) {
-                    str_append(status_str, sp, sizeof(status_str), "Offline");
-                    status_col = 0xFFC436u;
-                } else if (audio.muted || audio.volume == 0) {
-                    str_append(status_str, sp, sizeof(status_str), "Muted");
-                    status_col = 0xFF7A7Au;
+            draw_chrome_label(hub_x + 20, hub_y + 76, "PINNED APPS", chrome_dim, 11.5f, 1);
+            int shown = 0;
+            for (int i = 0; i < APP_COUNT && shown < 8; i++) {
+                if (!contains_ci(APP_CATALOG[i].title, hub_search)) continue;
+                const AppDef& a = APP_CATALOG[i];
+                int col = shown % 2;
+                int row = shown / 2;
+                int32_t tx = hub_x + 18 + col * 128;
+                int32_t ty = hub_y + 100 + row * 56;
+                bool hov = !user_pop_open && !power_pop_open && hit(mx, my, tx, ty, 120, 46);
+                cpos::ui::draw_aero_pill(cv, tx, ty, 120, 46,
+                                         hov ? hov_top : idle_top, hov ? hov_mid : idle_mid,
+                                         hov ? hov_bot : idle_bot, hov ? hov_bdr : idle_bdr,
+                                         hov ? 205 : 115, 10);
+                cpos::ui::draw_aero_pill(cv, tx + 8, ty + 8, 30, 30,
+                                         a.top_col, a.mid_col, a.bot_col, a.bdr_col, 240, 7);
+                int32_t tagw = cpos::ui::measure_label(font_ptr, a.tag, 11.0f, 1);
+                cpos::ui::draw_shadow_label(cv, font_ptr, tx + 8 + (30 - tagw) / 2, ty + 16,
+                                            a.tag, 0xFFFFFFu, 11.0f, 1);
+                draw_chrome_label(tx + 44, ty + 16, a.title, hov ? 0xFFFFFFu : chrome_fg, 12.0f, 1, hov);
+                shown++;
+            }
+
+            draw_chrome_label(hub_x + 296, hub_y + 76, "RECENTS", chrome_dim, 11.5f, 1);
+            int rshown = 0;
+            for (int r = 0; r < recent_count && rshown < 5; r++) {
+                const AppDef& a = APP_CATALOG[recents[r]];
+                if (!contains_ci(a.title, hub_search)) continue;
+                int32_t rx = hub_x + 294;
+                int32_t ry = hub_y + 100 + rshown * 46;
+                bool hov = !user_pop_open && !power_pop_open && hit(mx, my, rx, ry, 248, 40);
+                if (hov) {
+                    cpos::ui::draw_aero_pill(cv, rx, ry, 248, 40,
+                                             hov_top, hov_mid, hov_bot, hov_bdr, 195, 9);
                 } else {
-                    u32_append(status_str, sp, sizeof(status_str), (uint32_t)audio.volume, false);
-                    str_append(status_str, sp, sizeof(status_str), "%");
+                    cpos::ui::draw_aero_pill(cv, rx, ry, 248, 40,
+                                             idle_top, idle_mid, idle_bot, idle_bdr, 90, 9);
                 }
-                int32_t sw_lbl = cpos::ui::measure_label(font_ptr, status_str, 14.5f, 2);
-                draw_chrome_label(vol_x + VOL_FLY_W - sw_lbl - 14, vol_y + 13,
-                                status_str, status_col, 14.5f, 2);
+                cpos::ui::draw_aero_pill(cv, rx + 8, ry + 7, 26, 26,
+                                         a.top_col, a.mid_col, a.bot_col, a.bdr_col, 240, 6);
+                int32_t tagw = cpos::ui::measure_label(font_ptr, a.tag, 10.5f, 1);
+                cpos::ui::draw_shadow_label(cv, font_ptr, rx + 8 + (26 - tagw) / 2, ry + 13,
+                                            a.tag, 0xFFFFFFu, 10.5f, 1);
+                draw_chrome_label(rx + 42, ry + 13, a.title, hov ? 0xFFFFFFu : chrome_fg, 13.0f, 1, hov);
+                rshown++;
+            }
 
-                cpos::ui::fill_alpha(cv, vol_x + 14, vol_y + 40, VOL_FLY_W - 28, 1, div_col, div_a);
+            int32_t footer_y = hub_y + HUB_H - 44;
+            cpos::ui::fill_alpha(cv, hub_x + 18, hub_y + HUB_H - 56, HUB_W - 36, 1, div_col, div_a);
 
-                if (audio.online) {
-                    int32_t slider_x = vol_x + 58;
-                    int32_t slider_y = vol_y + 58;
-                    int32_t slider_w = VOL_FLY_W - 74;
+            uint32_t sbg = light_mode ? 0xDCE6F2u : 0x060A12u;
+            uint32_t sbdr = hub_search_len > 0 ? act_bdr : idle_bdr;
+            cpos::ui::draw_aero_pill(cv, hub_x + 18, footer_y, 316, 32, sbg, sbg, sbg, sbdr, 200, 16);
+            if (hub_search_len > 0) {
+                char sdisp[36] = {};
+                cpos::gui::str_copy(sdisp, hub_search, sizeof(sdisp));
+                if (hub_search_len + 1 < (int)sizeof(sdisp)) {
+                    sdisp[hub_search_len] = '_';
+                    sdisp[hub_search_len + 1] = '\0';
+                }
+                cpos::ui::draw_label(cv, font_ptr, hub_x + 32, footer_y + 9, sdisp, chrome_fg, 13.0f, 1);
+            } else {
+                cpos::ui::draw_label(cv, font_ptr, hub_x + 32, footer_y + 9,
+                                     "Type to search apps...", chrome_dim, 13.0f, 1);
+            }
 
-                    // Mute toggle Aero pill on the left
-                    bool mute_hov = hit(mx, my, vol_x + 14, slider_y, 34, 28);
-                    if (audio.muted) {
-                        draw_aero_pill(cv, vol_x + 14, slider_y, 34, 28,
-                                        0xE86868, 0xB82828, 0x821414, 0xFFCCCC, 210, 6);
-                    } else if (mute_hov) {
-                        draw_aero_pill(cv, vol_x + 14, slider_y, 34, 28,
-                                        hov_top, hov_mid, hov_bot, hov_bdr, 185, 6);
-                    } else {
-                        draw_aero_pill(cv, vol_x + 14, slider_y, 34, 28,
-                                        idle_top, idle_mid, idle_bot, idle_bdr, 125, 6);
+            int32_t ubtn_x = hub_x + 348;
+            bool uhov = hit(mx, my, ubtn_x, footer_y, 96, 32);
+            bool ulit = user_pop_open || uhov;
+            cpos::ui::draw_aero_pill(cv, ubtn_x, footer_y, 96, 32,
+                                     user_pop_open ? act_top : (uhov ? hov_top : idle_top),
+                                     user_pop_open ? act_mid : (uhov ? hov_mid : idle_mid),
+                                     user_pop_open ? act_bot : (uhov ? hov_bot : idle_bot),
+                                     user_pop_open ? act_bdr : (uhov ? hov_bdr : idle_bdr),
+                                     ulit ? 215 : 145, 16);
+            int32_t acw = cpos::ui::measure_label(font_ptr, "Account", 12.5f, 1);
+            draw_chrome_label(ubtn_x + (96 - acw) / 2, footer_y + 9, "Account",
+                              ulit ? 0xFFFFFFu : chrome_fg, 12.5f, 1, ulit);
+
+            int32_t pbtn_x = hub_x + 452;
+            bool pwhov = hit(mx, my, pbtn_x, footer_y, 90, 32);
+            bool pwlit = power_pop_open || pwhov;
+            cpos::ui::draw_aero_pill(cv, pbtn_x, footer_y, 90, 32,
+                                     power_pop_open ? act_top : (pwhov ? hov_top : idle_top),
+                                     power_pop_open ? act_mid : (pwhov ? hov_mid : idle_mid),
+                                     power_pop_open ? act_bot : (pwhov ? hov_bot : idle_bot),
+                                     power_pop_open ? act_bdr : (pwhov ? hov_bdr : idle_bdr),
+                                     pwlit ? 215 : 145, 16);
+            int32_t pww = cpos::ui::measure_label(font_ptr, "Power", 12.5f, 1);
+            draw_chrome_label(pbtn_x + (90 - pww) / 2, footer_y + 9, "Power",
+                              pwlit ? 0xFFFFFFu : chrome_fg, 12.5f, 1, pwlit);
+
+            if (user_pop_open) {
+                int32_t px = ubtn_x - 18, py = footer_y - 78;
+                cpos::ui::draw_soft_shadow(cv, px, py, 132, 72, true, 10);
+                cpos::ui::draw_aero_pill(cv, px, py, 132, 72,
+                                         fly_tint, fly_tint, fly_tint, act_bdr, 235, 10);
+                const char* uitems[2] = { "Lock", "Sign Out" };
+                for (int k = 0; k < 2; k++) {
+                    int32_t ry = py + 4 + k * 32;
+                    bool kh = hit(mx, my, px + 4, ry, 124, 30);
+                    if (kh) {
+                        cpos::ui::draw_aero_pill(cv, px + 4, ry, 124, 30,
+                                                 act_top, act_mid, act_bot, act_bdr, 225, 6);
                     }
+                    draw_chrome_label(px + 14, ry + 8, uitems[k], kh ? 0xFFFFFFu : chrome_fg, 13.0f, 1, kh);
+                }
+            }
 
-                    int vidx = pick_vol_icon(audio);
-                    if (vol_icons[vidx].valid()) {
-                        int32_t ix = vol_x + 14 + (34 - vol_icons[vidx].width) / 2;
-                        int32_t iy = slider_y + (28 - vol_icons[vidx].height) / 2;
-                        cpos::ui::draw_bitmap(cv, vol_icons[vidx], ix, iy);
-                    } else {
-                        draw_fallback_vol_icon(cv, vidx, vol_x + 21, slider_y + 4);
+            if (power_pop_open) {
+                int32_t px = pbtn_x - 42, py = footer_y - 78;
+                cpos::ui::draw_soft_shadow(cv, px, py, 132, 72, true, 10);
+                cpos::ui::draw_aero_pill(cv, px, py, 132, 72,
+                                         fly_tint, fly_tint, fly_tint, act_bdr, 235, 10);
+                const char* pitems[2] = { "Restart", "Shut Down" };
+                for (int k = 0; k < 2; k++) {
+                    int32_t ry = py + 4 + k * 32;
+                    bool kh = hit(mx, my, px + 4, ry, 124, 30);
+                    if (kh) {
+                        cpos::ui::draw_aero_pill(cv, px + 4, ry, 124, 30,
+                                                 act_top, act_mid, act_bot, act_bdr, 225, 6);
                     }
-
-                    // Recessed glass slider track
-                    int32_t track_y = slider_y + 10;
-                    int32_t track_h = 8;
-                    draw_aero_pill(cv, slider_x, track_y, slider_w, track_h,
-                                    light_mode ? 0x9CB0C4 : 0x0A121C,
-                                    light_mode ? 0xB4C6D8 : 0x101C2A,
-                                    light_mode ? 0xCFDCE8 : 0x1A2A3C,
-                                    idle_bdr, 200, 4);
-
-                    // Filled accent progress bar
-                    int32_t eff_vol = audio.muted ? 0 : audio.volume;
-                    int32_t fill_w = (eff_vol * slider_w) / 100;
-                    if (fill_w >= 6) {
-                        draw_aero_pill(cv, slider_x, track_y, fill_w, track_h,
-                                        act_top, act_mid, act_bot, act_bdr, 235, 4);
-                    }
-
-                    // Glossy Aero slider thumb knob
-                    int32_t knob_w = 14;
-                    int32_t knob_h = 20;
-                    int32_t knob_x = slider_x + (eff_vol * (slider_w - knob_w)) / 100;
-                    int32_t knob_y = slider_y + 4;
-                    bool knob_hov = vol_dragging || hit(mx, my, knob_x - 3, knob_y - 2, knob_w + 6, knob_h + 4);
-                    if (knob_hov) {
-                        draw_aero_pill(cv, knob_x, knob_y, knob_w, knob_h,
-                                        act_top, act_mid, act_bot, act_bdr, 245, 5);
-                    } else {
-                        draw_aero_pill(cv, knob_x, knob_y, knob_w, knob_h,
-                                        0xF2F7FC, 0xB8CCE0, 0x7A94AE, 0xFFFFFF, 240, 5);
-                    }
-
-                    // Footer label
-                    draw_chrome_label(vol_x + 14, vol_y + 102,
-                                    "Audio Output (AC97)", chrome_dim, 12.5f, 1);
-                } else {
-                    // Driver missing / crashed state
-                    if (vol_icons[VOL_ICON_NONE].valid()) {
-                        cpos::ui::draw_bitmap(cv, vol_icons[VOL_ICON_NONE], vol_x + 16, vol_y + 56);
-                    } else {
-                        draw_fallback_vol_icon(cv, VOL_ICON_NONE, vol_x + 16, vol_y + 56);
-                    }
-                    draw_chrome_label(vol_x + 46, vol_y + 53,
-                                    "No audio driver loaded", chrome_fg, 13.5f, 1);
-                    draw_chrome_label(vol_x + 46, vol_y + 72,
-                                    "Audio service is offline.", chrome_dim, 12.5f, 1);
-
-                    // Retry Aero pill
-                    int32_t rbx = vol_x + VOL_FLY_W - 84;
-                    int32_t rby = vol_y + VOL_FLY_H - 36;
-                    bool rhov = hit(mx, my, rbx, rby, 70, 24);
-                    draw_aero_pill(cv, rbx, rby, 70, 24,
-                                    rhov ? act_top : idle_top,
-                                    rhov ? act_mid : idle_mid,
-                                    rhov ? act_bot : idle_bot,
-                                    rhov ? act_bdr : idle_bdr,
-                                    rhov ? 215 : 140, 5);
-                    int32_t rw_lbl = cpos::ui::measure_label(font_ptr, "Retry", 13.0f, 1);
-                    draw_chrome_label(rbx + (70 - rw_lbl) / 2, rby + 5,
-                                    "Retry", rhov ? 0xFFFFFFu : chrome_fg, 13.0f, 1, rhov);
+                    draw_chrome_label(px + 14, ry + 8, pitems[k], kh ? 0xFFFFFFu : chrome_fg, 13.0f, 1, kh);
                 }
             }
         }
 
-        // Bottom Aero Glass Taskbar (App Bar)
-        int32_t bar_y = cv.h - BOTTOM_BAR_H;
-        if (rects_overlap(dx0, dy0, dx1, dy1, 0, bar_y, cv.w, cv.h)) {
-            draw_aero_glass(cv, blur, 0, bar_y, cv.w, BOTTOM_BAR_H,
-                            bar_tint, glass_a, 0, false, false, true, false, false);
-            cpos::ui::fill_alpha(cv, 0, bar_y,     cv.w, 1, 0x000000, 140);
-            cpos::ui::fill_alpha(cv, 0, bar_y + 1, cv.w, 1, 0xFFFFFF, 90);
+        // 7. Floating Bottom Dock Pill with Flush Glowing C Orb
+        if (rects_overlap(dx0, dy0, dx1, dy1, dock.x - 28, dock.y - 36, dock.x + dock.w + 28, cv.h)) {
+            cpos::ui::draw_soft_shadow(cv, dock.x, dock.y, dock.w, dock.h, true, 25);
+            cpos::ui::draw_aero_glass(cv, blur, dock.x, dock.y, dock.w, dock.h,
+                                      pill_tint, pill_a, 25, true, true, true, false, true);
 
-            int32_t btn_y = bar_y + 8;
-            int32_t btn_h = BOTTOM_BAR_H - 16;
+            bool orb_glow = hub_open || prev_orb_hov;
+            uint8_t orb_boost = hub_open ? 95u : (prev_orb_hov ? 45u : 0u);
+            cpos::ui::draw_c_orb(cv, dock.orb_cx, dock.orb_cy, ORB_R, orb_glow, orb_boost, 255);
 
-            DockEntry entries[MAX_WINDOWS + 4]{};
-            int entry_count = build_dock_entries(wins, MAX_WINDOWS, z_order, z_count,
-                                                 entries, MAX_WINDOWS + 4);
-            for (int i = 0; i < entry_count; i++) {
-                bool hov = hit(mx, my, entries[i].x, btn_y, entries[i].w, btn_h);
-                char btn_label[40];
-                cpos::gui::str_copy(btn_label, entries[i].label, sizeof(btn_label));
-                if (entries[i].count > 1) {
-                    int len = cpos::gui::str_len(btn_label);
-                    if (len + 4 < (int)sizeof(btn_label)) {
-                        btn_label[len++] = ' ';
-                        btn_label[len++] = '(';
-                        btn_label[len++] = (char)('0' + (entries[i].count % 10));
-                        btn_label[len++] = ')';
-                        btn_label[len] = '\0';
+            if (dock.sep_x >= 0) {
+                cpos::ui::fill_alpha(cv, dock.sep_x, dock.y + 11, 1, 28, div_col, div_a + 15);
+            }
+
+            for (int i = 0; i < dock.count; i++) {
+                const DockEntry& e = dock.entries[i];
+                bool hov = (prev_dock_hov == i);
+                int32_t ix = e.x;
+                int32_t iy = dock.y + (hov ? 3 : 5);
+                int32_t isz = 38;
+
+                if (hov || e.any_focused) {
+                    cpos::ui::draw_aero_pill(cv, ix - 1, iy - 1, isz + 2, isz + 2,
+                                             e.top_col, e.mid_col, e.bot_col, 0xFFFFFFu, 250, 11);
+                } else {
+                    cpos::ui::draw_aero_pill(cv, ix, iy, isz, isz,
+                                             e.top_col, e.mid_col, e.bot_col, e.bdr_col, 232, 10);
+                }
+
+                int32_t tw = cpos::ui::measure_label(font_ptr, e.tag, 13.0f, 1);
+                cpos::ui::draw_shadow_label(cv, font_ptr, ix + (isz - tw) / 2, iy + 11,
+                                            e.tag, 0xFFFFFFu, 13.0f, 1);
+
+                if (e.count > 0) {
+                    int32_t iw = e.any_focused ? 16 : 6;
+                    uint32_t ic = e.any_focused ? 0x67E8F9u : 0x93C5FDu;
+                    cpos::ui::draw_aero_pill(cv, ix + (isz - iw) / 2, dock.y + dock.h - 6, iw, 3,
+                                             ic, ic, ic, 0xFFFFFFu, 245, 2);
+                }
+            }
+
+            if (prev_dock_hov >= 0 && prev_dock_hov < dock.count && !hub_open) {
+                const DockEntry& e = dock.entries[prev_dock_hov];
+                char tip[40];
+                cpos::gui::str_copy(tip, e.label, sizeof(tip));
+                if (e.count > 1) {
+                    int len = cpos::gui::str_len(tip);
+                    if (len + 4 < (int)sizeof(tip)) {
+                        tip[len++] = ' '; tip[len++] = '(';
+                        tip[len++] = (char)('0' + (e.count % 10));
+                        tip[len++] = ')'; tip[len] = '\0';
                     }
                 }
-
-                bool btn_lit = (entries[i].any_focused || hov);
-                if (entries[i].any_focused) {
-                    draw_aero_pill(cv, entries[i].x, btn_y, entries[i].w, btn_h,
-                                   act_top, act_mid, act_bot, act_bdr, 225, 5);
-                } else if (hov) {
-                    draw_aero_pill(cv, entries[i].x, btn_y, entries[i].w, btn_h,
-                                   hov_top, hov_mid, hov_bot, hov_bdr, 180, 5);
-                } else if (entries[i].count > 0) {
-                    draw_aero_pill(cv, entries[i].x, btn_y, entries[i].w, btn_h,
-                                   run_top, run_mid, run_bot, run_bdr, 150, 5);
-                } else {
-                    draw_aero_pill(cv, entries[i].x, btn_y, entries[i].w, btn_h,
-                                   idle_top, idle_mid, idle_bot, idle_bdr, 95, 5);
-                }
-
-                int32_t lw = cpos::ui::measure_label(font_ptr, btn_label, 14.0f, 2);
-                int32_t lx = entries[i].x + imax(10, (entries[i].w - lw) / 2);
-                draw_chrome_label(lx, btn_y + 8, btn_label,
-                                  btn_lit ? 0xFFFFFFu : chrome_fg, 14.0f, 2, btn_lit);
-
-                if (entries[i].count > 0) {
-                    uint32_t ind_col = entries[i].any_focused
-                                       ? mix_rgb(pal.accent_primary, 0xFFFFFFu, 175u)
-                                       : mix_rgb(pal.accent_primary, 0xFFFFFFu, 85u);
-                    cv.fill_rect(entries[i].x + 12, btn_y + btn_h - 3, entries[i].w - 24, 2, ind_col);
-                }
+                int32_t lw = cpos::ui::measure_label(font_ptr, tip, 12.0f, 1);
+                int32_t tw = lw + 20;
+                int32_t tx = iclamp(e.x + 19 - tw / 2, 8, cv.w - tw - 8);
+                int32_t ty = dock.y - 30;
+                cpos::ui::draw_aero_pill(cv, tx, ty, tw, 24,
+                                         fly_tint, fly_tint, fly_tint, idle_bdr, 225, 12);
+                draw_chrome_label(tx + 10, ty + 5, tip, chrome_fg, 12.0f, 1);
             }
         }
 

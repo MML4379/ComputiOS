@@ -162,6 +162,239 @@ def compile_cxx(clangxx: str, flags: list[str], src: Path, obj: Path) -> None:
         ])
 
 
+def write_bmp32(path: Path, width: int, height: int, pixels_rgb: list[tuple[int, int, int]]) -> None:
+    row_bytes = width * 4
+    img_size = row_bytes * height
+    file_size = 54 + img_size
+    hdr = bytearray(54)
+    hdr[0:2] = b"BM"
+    struct.pack_into("<IHHI", hdr, 2, file_size, 0, 0, 54)
+    struct.pack_into("<IiiHHIIIIII", hdr, 14, 40, width, -height, 1, 32, 0, img_size, 2835, 2835, 0, 0)
+    data = bytearray(img_size)
+    for idx, (r, g, b) in enumerate(pixels_rgb):
+        off = idx * 4
+        data[off] = b & 0xFF
+        data[off + 1] = g & 0xFF
+        data[off + 2] = r & 0xFF
+        data[off + 3] = 0xFF
+    path.write_bytes(bytes(hdr) + bytes(data))
+
+
+def read_bmp_rgba(path: Path) -> tuple[int, int, list[tuple[int, int, int, int]]] | None:
+    if not path.exists():
+        return None
+    raw = path.read_bytes()
+    if len(raw) < 54 or raw[0:2] != b"BM":
+        return None
+    data_off = struct.unpack_from("<I", raw, 10)[0]
+    dib_size = struct.unpack_from("<I", raw, 14)[0]
+    w, raw_h = struct.unpack_from("<ii", raw, 18)
+    bpp = struct.unpack_from("<H", raw, 28)[0]
+    comp = struct.unpack_from("<I", raw, 30)[0]
+    top_down = raw_h < 0
+    h = -raw_h if top_down else raw_h
+    if w <= 0 or h <= 0 or bpp not in (24, 32) or comp not in (0, 3, 6):
+        return None
+
+    r_mask, g_mask, b_mask, a_mask = 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000
+    if bpp == 32 and comp in (3, 6) and len(raw) >= 66:
+        r_mask, g_mask, b_mask = struct.unpack_from("<III", raw, 54)
+        if (dib_size >= 56 or comp == 6) and len(raw) >= 70:
+            am = struct.unpack_from("<I", raw, 66)[0]
+            if am:
+                a_mask = am
+
+    def shift_of(m: int) -> int:
+        s = 0
+        while m and (m & 1) == 0:
+            m >>= 1
+            s += 1
+        return s
+
+    r_sh, g_sh, b_sh, a_sh = shift_of(r_mask), shift_of(g_mask), shift_of(b_mask), shift_of(a_mask)
+    stride = ((w * (bpp // 8)) + 3) & ~3
+    if data_off + stride * h > len(raw):
+        return None
+
+    out: list[tuple[int, int, int, int]] = [(0, 0, 0, 255)] * (w * h)
+    has_alpha = False
+    for y in range(h):
+        src_y = y if top_down else (h - 1 - y)
+        row_off = data_off + src_y * stride
+        for x in range(w):
+            if bpp == 32:
+                px = struct.unpack_from("<I", raw, row_off + x * 4)[0]
+                r = (px & r_mask) >> r_sh
+                g = (px & g_mask) >> g_sh
+                b = (px & b_mask) >> b_sh
+                a = ((px & a_mask) >> a_sh) if a_mask else 255
+                if a:
+                    has_alpha = True
+                out[y * w + x] = (r, g, b, a)
+            else:
+                b, g, r = raw[row_off + x * 3 : row_off + x * 3 + 3]
+                out[y * w + x] = (r, g, b, 255)
+    if bpp == 32 and not has_alpha:
+        out = [(r, g, b, 255) for (r, g, b, _) in out]
+    return (w, h, out)
+
+
+def render_orb_tile_from_logo(logo_path: Path, size: int = 80) -> list[tuple[int, int, int]] | None:
+    parsed = read_bmp_rgba(logo_path)
+    if parsed is None:
+        return None
+    sw, sh, spx = parsed
+    has_alpha = any(spx[i][3] < 128 for i in (0, sw - 1, (sh - 1) * sw, sh * sw - 1))
+
+    # Build a clean deep-navy tile background with the real ComputiOS logo centered at ~78% width
+    pad = int(size * 0.11)
+    dw = size - pad * 2
+    out: list[tuple[int, int, int]] = []
+    for y in range(size):
+        ny = y / (size - 1)
+        for x in range(size):
+            nx = x / (size - 1)
+            t = min(1.0, (nx + ny) * 0.5)
+            br = int(16 + (8 - 16) * t)
+            bg = int(32 + (15 - 32) * t)
+            bb = int(68 + (32 - 68) * t)
+
+            lx = x - pad
+            ly = y - pad
+            if 0 <= lx < dw and 0 <= ly < dw:
+                sx0 = int(lx * sw / dw)
+                sx1 = max(sx0 + 1, int((lx + 1) * sw / dw))
+                sy0 = int(ly * sh / dw)
+                sy1 = max(sy0 + 1, int((ly + 1) * sh / dw))
+                ar = ag = ab = aa = cnt = 0
+                for sy in range(sy0, min(sh, sy1)):
+                    row = sy * sw
+                    for sx in range(sx0, min(sw, sx1)):
+                        r, g, b, a = spx[row + sx]
+                        if not has_alpha and r < 10 and g < 10 and b < 10:
+                            a = 0
+                        ar += r * a
+                        ag += g * a
+                        ab += b * a
+                        aa += a
+                        cnt += 1
+                if cnt > 0 and aa > 0:
+                    avg_a = (aa / cnt) / 255.0
+                    sr = ar / aa
+                    sg = ag / aa
+                    sb = ab / aa
+                    br = int(sr * avg_a + br * (1.0 - avg_a))
+                    bg = int(sg * avg_a + bg * (1.0 - avg_a))
+                    bb = int(sb * avg_a + bb * (1.0 - avg_a))
+            out.append((br, bg, bb))
+    return out
+
+
+def ensure_default_profile_images(out_dir: Path) -> list[Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    names = ["orb.bmp", "lake.bmp", "aurora.bmp", "botanical.bmp", "cat.bmp", "compass.bmp"]
+    result: list[Path] = []
+    W = H = 80
+    logo_256 = ASSETS_DIR / "icons" / "cpos-256.bmp"
+
+    def lerp(a: float, b: float, t: float) -> int:
+        t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+        return int(a + (b - a) * t)
+
+    for name in names:
+        custom = ASSETS_DIR / "profile_img" / name
+        if custom.exists():
+            result.append(custom)
+            continue
+        dst = out_dir / name
+
+        # For orb.bmp, always prefer the real cpos-256.bmp asset and refresh if newer
+        if name == "orb.bmp" and logo_256.exists():
+            need_orb = (not dst.exists()) or (logo_256.stat().st_mtime > dst.stat().st_mtime) or (
+                Path(__file__).stat().st_mtime > dst.stat().st_mtime
+            )
+            if need_orb:
+                real_px = render_orb_tile_from_logo(logo_256, W)
+                if real_px is not None:
+                    write_bmp32(dst, W, H, real_px)
+                    result.append(dst)
+                    continue
+            else:
+                result.append(dst)
+                continue
+
+        if dst.exists():
+            result.append(dst)
+            continue
+
+        px: list[tuple[int, int, int]] = []
+        for y in range(H):
+            ny = y / (H - 1)
+            for x in range(W):
+                nx = x / (W - 1)
+                dx = nx - 0.5
+                dy = ny - 0.5
+                d = math.hypot(dx, dy)
+                if name == "orb.bmp":
+                    t = min(1.0, math.hypot(nx - 0.35, ny - 0.25) * 1.2)
+                    r, g, b = lerp(56, 11, t), lerp(189, 31, t), lerp(248, 75, t)
+                    gd = math.hypot(nx - 0.5, ny - 0.88)
+                    if gd < 0.45:
+                        k = (1.0 - gd / 0.45) ** 2
+                        r, g, b = lerp(r, 103, k), lerp(g, 232, k), lerp(b, 249, k)
+                    if 0.19 <= d <= 0.34 and not (dx > 0.05 and abs(dy) < dx * 0.78):
+                        r, g, b = 255, 255, 255
+                elif name == "lake.bmp":
+                    if ny < 0.56:
+                        t = ny / 0.56
+                        r, g, b = lerp(51, 244, t), lerp(65, 186, t), lerp(85, 106, t)
+                        sd = math.hypot(nx - 0.68, ny - 0.44)
+                        if sd < 0.14:
+                            r, g, b = 254, 243, 199
+                    else:
+                        t = (ny - 0.56) / 0.44
+                        r, g, b = lerp(71, 15, t), lerp(85, 23, t), lerp(105, 42, t)
+                        if abs(nx - 0.68) < 0.12 and (y % 4) == 0:
+                            r, g, b = lerp(r, 253, 0.6), lerp(g, 230, 0.6), lerp(b, 138, 0.6)
+                elif name == "aurora.bmp":
+                    r, g, b = lerp(4, 15, ny), lerp(9, 41, ny), lerp(20, 74, ny)
+                    band = abs(ny - (0.36 + 0.1 * math.sin(nx * 5.0)))
+                    if band < 0.18:
+                        k = 1.0 - band / 0.18
+                        r, g, b = lerp(r, 45, k), lerp(g, 212, k), lerp(b, 191, k)
+                    peak = 0.68 - 0.24 * abs(math.sin(nx * 4.2))
+                    if ny > peak:
+                        r, g, b = 6, 12, 24
+                elif name == "botanical.bmp":
+                    t = (nx + ny) * 0.5
+                    r, g, b = lerp(6, 2, t), lerp(110, 44, t), lerp(88, 34, t)
+                    if (nx + ny > 0.65) and (nx + ny < 1.38) and abs(nx - ny) < 0.35:
+                        r, g, b = lerp(110, 5, ny), lerp(231, 150, ny), lerp(183, 105, ny)
+                    if abs((nx + ny) - 1.0) < 0.025 and 0.22 < nx < 0.78:
+                        r, g, b = 209, 250, 229
+                elif name == "cat.bmp":
+                    t = (nx + ny) * 0.5
+                    r, g, b = lerp(245, 124, t), lerp(158, 45, t), lerp(11, 18, t)
+                    head = math.hypot(nx - 0.5, ny - 0.6) < 0.27
+                    ear_l = (0.26 < nx < 0.44) and (0.24 < ny < 0.52) and (ny > 0.24 + abs(nx - 0.32) * 1.4)
+                    ear_r = (0.56 < nx < 0.74) and (0.24 < ny < 0.52) and (ny > 0.24 + abs(nx - 0.68) * 1.4)
+                    if head or ear_l or ear_r:
+                        r, g, b = 30, 27, 46
+                    if math.hypot(nx - 0.40, ny - 0.58) < 0.045 or math.hypot(nx - 0.60, ny - 0.58) < 0.045:
+                        r, g, b = 253, 224, 71
+                else:
+                    t = (nx + ny) * 0.5
+                    r, g, b = lerp(49, 30, t), lerp(46, 27, t), lerp(129, 75, t)
+                    if 0.27 < d < 0.31:
+                        r, g, b = 199, 210, 254
+                    if abs(dx) < (0.26 - abs(dy)) * 0.36 and abs(dy) < 0.26:
+                        r, g, b = (56, 189, 248) if dy < 0 else (224, 231, 255)
+                px.append((r, g, b))
+        write_bmp32(dst, W, H, px)
+        result.append(dst)
+    return result
+
+
 def wrap_cpos_drv(name: str, elf_path: Path, out_drv: Path, flags: int = 0) -> None:
     payload = elf_path.read_bytes()
     crc = zlib.crc32(payload) & 0xFFFFFFFF
@@ -394,7 +627,6 @@ def write_fat32_esp(
     cpfs_start_clus = pak_start_clus + pak_clus_cnt
     next_free = cpfs_start_clus + cpfs_clus_cnt
 
-    # Align embedded CPFS.IMG to a 4096-byte (8-sector) boundary for direct ISO BIOS reads
     if cpfs_clus_cnt > 0:
         cpfs_rel_sec = reserved + num_fats * fat_size + (cpfs_start_clus - 2) * spc
         rem = cpfs_rel_sec % 8
@@ -620,9 +852,8 @@ def build_hybrid_iso(
     ISO_SEC = 2048
     CDBOOT_LBA = 23
     STAGE2_LBA = 24
-    ESP_ISO_LBA = 40 # 4 KiB aligned (40 * 2048 = 81920)
+    ESP_ISO_LBA = 40
 
-    # 1. Build standalone live CPFS.IMG
     cpfs_img = BUILD_DIR / "CPFS.IMG"
     cpfs_bytes_total = ISO_CPFS_MB * 1024 * 1024
     cpfs_blocks = cpfs_bytes_total // BLOCK_SIZE
@@ -630,7 +861,6 @@ def build_hybrid_iso(
         f.truncate(cpfs_bytes_total)
         write_cpfs_volume(f, 0, cpfs_blocks, cpfs_dirs, cpfs_files)
 
-    # 2. Build FAT32 ESP image containing BOOTX64.EFI, CPOSKRNL.BIN, BOOTDRV.PAK, and CPFS.IMG
     esp_img = BUILD_DIR / "efiboot.img"
     esp_mb = max(36, ISO_CPFS_MB + 12)
     esp_sectors_512 = (esp_mb * 1024 * 1024) // 512
@@ -649,7 +879,6 @@ def build_hybrid_iso(
     if len(stage2_raw) > 60 * 512:
         raise RuntimeError(f"stage2.bin too large for ISO System Area ({len(stage2_raw)} bytes > 30720)")
 
-    # 3. Build ISO-9660 + El Torito (BIOS + UEFI) + Hybrid MBR structures
     total_iso_sectors = ESP_ISO_LBA + esp_iso_sectors
 
     def both16(v: int) -> bytes:
@@ -724,7 +953,6 @@ def build_hybrid_iso(
     term[1:6] = b"CD001"
     term[6] = 1
 
-    # El Torito Boot Catalog: entry 0 = BIOS x86, section 0xEF = UEFI ESP
     cat = bytearray(ISO_SEC)
     val = bytearray(32)
     val[0] = 0x01
@@ -742,7 +970,6 @@ def build_hybrid_iso(
     cat[68:72] = b"UEFI"
     struct.pack_into("<BBHBBHI", cat, 96, 0x88, 0x00, 0x0000, 0x00, 0x00, efi_et_sectors, ESP_ISO_LBA)
 
-    # Hybrid MBR (LBA 0) with Bootable EFI System Partition pointing to ESP_ISO_LBA
     mbr = bytearray(stage1_bin.read_bytes())
     struct.pack_into(
         "<BBBBBBBBII",
@@ -1245,6 +1472,7 @@ def build_all(boot_mode: str = "iso", version: str = VERSION) -> Path:
         "cpos/system/cursors/arrow.bmp": ASSETS_DIR / "cursors/arrow.bmp",
         "cpos/wallpapers/lake.bmp": ASSETS_DIR / "wallpapers/lake.bmp",
         "cpos/icons/cpos-24.bmp": ASSETS_DIR / "icons/cpos-24.bmp",
+        "cpos/icons/cpos-256.bmp": ASSETS_DIR / "icons/cpos-256.bmp",
         "cpos/icons/vol-low.bmp": ASSETS_DIR / "icons/vol-low.bmp",
         "cpos/icons/vol-mid.bmp": ASSETS_DIR / "icons/vol-mid.bmp",
         "cpos/icons/vol-high.bmp": ASSETS_DIR / "icons/vol-high.bmp",
@@ -1257,8 +1485,12 @@ def build_all(boot_mode: str = "iso", version: str = VERSION) -> Path:
         for bmp in sorted(wall_dir.glob("*.bmp")):
             cpfs_files[f"cpos/wallpapers/{bmp.name}"] = bmp
 
+    for pimg in ensure_default_profile_images(BUILD_DIR / "profile_img"):
+        cpfs_files[f"cpos/profile_img/{pimg.name}"] = pimg
+
     core_app_paths = {
         "login": "cpos/system/login.elf",
+        "oobe": "cpos/system/oobe.elf",
         "desktop": "cpos/system/desktop.elf",
         "file_manager": "cpos/fm.elf",
         "terminal": "cpos/system/terminal.elf",
@@ -1301,6 +1533,7 @@ def build_all(boot_mode: str = "iso", version: str = VERSION) -> Path:
         "cpos/system/cursors",
         "cpos/wallpapers",
         "cpos/icons",
+        "cpos/profile_img",
         "users",
         "apps",
     ]

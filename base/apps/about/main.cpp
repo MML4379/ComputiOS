@@ -3,13 +3,13 @@
 
 namespace {
     constexpr const char* OS_NAME = "ComputiOS";
-    constexpr const char* OS_VERSION = "Version 0.4.0 (x86_64)";
+    constexpr const char* OS_VERSION = "Version 0.5.0 (x86_64)";
     constexpr const char* LICENSE_LINE = "Open-source software distributed under the MIT License.";
     constexpr const char* GITHUB_URL = "https://github.com/MML4379/ComputiOS";
 
-    constexpr int32_t WIN_W = 480;
-    constexpr int32_t WIN_H = 396;
-    constexpr int32_t FOOTER_H = 48;
+    constexpr int32_t WIN_W = 500;
+    constexpr int32_t WIN_H = 424;
+    constexpr int32_t FOOTER_H = 52;
 
     bool hit(int32_t mx, int32_t my, int32_t x, int32_t y, int32_t w, int32_t h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
@@ -49,85 +49,6 @@ namespace {
             int i = 0;
             while (out[lead + i]) { out[i] = out[lead + i]; i++; }
             out[i] = '\0';
-        }
-    }
-
-    // 2x2 supersampled glossy ComputiOS Aero "C" orb
-    void draw_brand_orb(cpos::gui::Surface& cv, int32_t dx, int32_t dy, int32_t size) {
-        int32_t r2_max = (size - 2) * (size - 2);          // outer orb radius^2 in 2x space
-        int32_t r2_rim = (size - 5) * (size - 5);          // inner specular rim
-        int32_t r2_c_out = (size * 60 / 100) * (size * 60 / 100);
-        int32_t r2_c_in  = (size * 32 / 100) * (size * 32 / 100);
-
-        for (int32_t py = 0; py < size; py++) {
-            int32_t sy = dy + py;
-            if (sy < 0 || sy >= cv.h) continue;
-            uint32_t* drow = cv.pixels + static_cast<uint64_t>(sy) * cv.stride;
-
-            for (int32_t px = 0; px < size; px++) {
-                int32_t sx = dx + px;
-                if (sx < 0 || sx >= cv.w) continue;
-
-                uint32_t bg = drow[sx];
-                uint32_t acc_r = 0, acc_g = 0, acc_b = 0, acc_a = 0;
-
-                for (int32_t sub_y = 0; sub_y < 2; sub_y++) {
-                    for (int32_t sub_x = 0; sub_x < 2; sub_x++) {
-                        // Coordinates in [-size .. +size]
-                        int32_t ox = (px * 2 + sub_x) - size + 1;
-                        int32_t oy = (py * 2 + sub_y) - size + 1;
-                        int32_t d2 = ox * ox + oy * oy;
-                        if (d2 > r2_max) continue;
-
-                        uint32_t t_rad = static_cast<uint32_t>((d2 * 220) / (r2_max > 0 ? r2_max : 1));
-                        if (t_rad > 220) t_rad = 220;
-                        uint32_t col = cpos::ui::blend_rgb(0x0B387Cu, 0x1E7AEBu, static_cast<uint8_t>(t_rad));
-
-                        // Bottom cyan glow
-                        int32_t gx = ox;
-                        int32_t gy = oy - (size * 55 / 100);
-                        int32_t gd2 = gx * gx + gy * gy;
-                        int32_t gmax = (size * 88 / 100) * (size * 88 / 100);
-                        if (gd2 < gmax) {
-                            uint32_t ga = static_cast<uint32_t>(((gmax - gd2) * 205) / gmax);
-                            col = cpos::ui::blend_rgb(0x62F4FFu, col, static_cast<uint8_t>(ga));
-                        }
-
-                        // Top-half curved Aero glass reflection
-                        if (oy < -2) {
-                            int32_t spec_y = -oy;
-                            uint32_t sa = static_cast<uint32_t>((spec_y * 95) / size);
-                            if (sa > 95) sa = 95;
-                            col = cpos::ui::blend_rgb(0xFFFFFFu, col, static_cast<uint8_t>(sa));
-                        }
-
-                        // Subtle rim highlight
-                        if (d2 >= r2_rim) {
-                            uint8_t rim_a = (oy < 0) ? 140 : 65;
-                            col = cpos::ui::blend_rgb(0xD8F2FFu, col, rim_a);
-                        }
-
-                        // Bold white "C" emblem
-                        bool in_c = (d2 >= r2_c_in && d2 <= r2_c_out);
-                        int32_t gap_h = size * 24 / 100;
-                        bool in_gap = (ox > (size * 10 / 100) && oy >= -gap_h && oy <= gap_h);
-                        if (in_c && !in_gap) {
-                            col = 0xFFFFFFu;
-                        }
-
-                        acc_r += (col >> 16) & 0xFFu;
-                        acc_g += (col >> 8) & 0xFFu;
-                        acc_b += col & 0xFFu;
-                        acc_a += 255u;
-                    }
-                }
-
-                if (acc_a == 0) continue;
-                uint32_t n = acc_a / 255u;
-                uint32_t fg = ((acc_r / n) << 16) | ((acc_g / n) << 8) | (acc_b / n);
-                uint8_t alpha = static_cast<uint8_t>((acc_a + 2u) / 4u);
-                drow[sx] = cpos::ui::blend_rgb(fg, bg, alpha);
-            }
         }
     }
 }
@@ -188,85 +109,97 @@ int main() {
 
     bool copied_specs = false;
     bool copied_url = false;
-
-    int32_t url_x = 24, url_y = 308, url_w = 240;
+    int32_t url_x = 24, url_y = 336, url_w = 240;
 
     auto render = [&]() {
         auto& cv = win.surface;
         bool light = (pal.mode == cpos::ui::ThemeMode::Light);
         cv.clear(pal.win_bg);
 
-        // Subtle accent-tinted top wash (blends cleanly into win_bg, no harsh solid block)
-        constexpr int32_t HERO_H = 108;
+        // Soft luminous Aero top header wash
+        constexpr int32_t HERO_H = 112;
         for (int32_t y = 0; y < HERO_H; y++) {
-            uint8_t a = static_cast<uint8_t>(((HERO_H - y) * (light ? 34 : 52)) / HERO_H);
+            uint8_t a = static_cast<uint8_t>(((HERO_H - y) * (light ? 38 : 64)) / HERO_H);
             uint32_t col = cpos::ui::blend_rgb(pal.accent_primary, pal.win_bg, a);
             cv.fill_rect(0, y, WIN_W, 1, col);
         }
 
-        // Centered horizontal brand lockup (orb + ComputiOS wordmark + version)
-        constexpr int32_t ORB_SZ = 54;
+        // Centered brand lockup using the unified ComputiOS Orb
+        constexpr int32_t ORB_R = 28;
         int32_t title_w = cpos::ui::measure_label(font, OS_NAME, 28.0f, 3);
         int32_t ver_w = cpos::ui::measure_label(font, OS_VERSION, 13.5f, 1);
         int32_t text_col_w = (title_w > ver_w) ? title_w : ver_w;
-        int32_t lockup_w = ORB_SZ + 16 + text_col_w;
+        int32_t lockup_w = (ORB_R * 2) + 18 + text_col_w;
         int32_t lockup_x = (WIN_W - lockup_w) / 2;
-        int32_t orb_y = 26;
+        int32_t orb_cy = 56;
 
-        draw_brand_orb(cv, lockup_x, orb_y, ORB_SZ);
+        cpos::ui::draw_c_orb(cv, lockup_x + ORB_R, orb_cy, ORB_R, true, 30, 255);
 
-        int32_t tx = lockup_x + ORB_SZ + 16;
+        int32_t tx = lockup_x + (ORB_R * 2) + 18;
         if (!light) {
-            cpos::ui::draw_label(cv, font, tx, orb_y + 3, OS_NAME, 0x050A12u, 28.0f, 3);
+            cpos::ui::draw_shadow_label(cv, font, tx, 28, OS_NAME, pal.text_primary, 28.0f, 3);
+        } else {
+            cpos::ui::draw_label(cv, font, tx, 28, OS_NAME, pal.text_primary, 28.0f, 3);
         }
-        cpos::ui::draw_label(cv, font, tx, orb_y + 2, OS_NAME, pal.text_primary, 28.0f, 3);
-        cpos::ui::draw_label(cv, font, tx + 1, orb_y + 35, OS_VERSION, pal.text_secondary, 13.5f, 1);
 
-        // Crisp winver-style horizontal divider
-        cv.fill_rect(24, HERO_H, WIN_W - 48, 1, pal.border);
+        // Subtle version pill badge under wordmark
+        int32_t vp_w = ver_w + 18;
+        uint32_t vp_bg = light ? 0xDCE8F6u : 0x152338u;
+        uint32_t vp_bdr = light ? 0x94B6D8u : 0x325075u;
+        cpos::ui::draw_aero_pill(cv, tx, 64, vp_w, 22, vp_bg, vp_bg, vp_bg, vp_bdr, 210, 11);
+        cpos::ui::draw_label(cv, font, tx + 9, 68, OS_VERSION, pal.text_secondary, 12.5f, 1);
 
-        // macOS-style centered two-column hardware & system specs (right-aligned labels)
-        constexpr int32_t AXIS_X = 144;
-        auto spec_row = [&](int32_t y, const char* label, const char* val) {
-            int32_t lw = cpos::ui::measure_label(font, label, 13.0f, 1);
-            cpos::ui::draw_label(cv, font, AXIS_X - 14 - lw, y, label, pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(cv, font, AXIS_X, y, val, pal.text_primary, 13.0f, 1);
+        // Rounded System Specifications card
+        constexpr int32_t CARD_X = 20;
+        constexpr int32_t CARD_Y = 116;
+        constexpr int32_t CARD_W = WIN_W - 40;
+        constexpr int32_t CARD_H = 186;
+        cpos::ui::draw_card(cv, font, pal, CARD_X, CARD_Y, CARD_W, CARD_H, "System Specifications");
+
+        constexpr int32_t AXIS_X = 148;
+        const char* labels[6] = {
+            "Processor", "Memory", "Display", "File System", "Kernel", "Signed in as"
+        };
+        const char* vals[6] = {
+            cpu, mem_str, res_str, "CPFS v2 (1:/)", kern_str, user[0] ? user : "User"
         };
 
-        int32_t ry = 126;
-        spec_row(ry, "Processor", cpu); ry += 23;
-        spec_row(ry, "Memory", mem_str); ry += 23;
-        spec_row(ry, "Display", res_str); ry += 23;
-        spec_row(ry, "File System", "CPFS v2 (1:/)"); ry += 23;
-        spec_row(ry, "Kernel", kern_str); ry += 23;
-        spec_row(ry, "Signed in as", user);
+        int32_t ry = CARD_Y + 40;
+        for (int i = 0; i < 6; i++) {
+            if ((i & 1) == 1) {
+                cpos::ui::fill_alpha(cv, CARD_X + 8, ry - 2, CARD_W - 16, 22,
+                                     light ? 0x000000u : 0xFFFFFFu, light ? 8 : 10);
+            }
+            int32_t lw = cpos::ui::measure_label(font, labels[i], 12.5f, 1);
+            cpos::ui::draw_label(cv, font, AXIS_X - 14 - lw, ry + 1, labels[i], pal.text_secondary, 12.5f, 1);
+            cpos::ui::draw_label(cv, font, AXIS_X, ry + 1, vals[i], pal.text_primary, 12.5f, 1);
+            ry += 23;
+        }
 
-        // Second subtle divider above license block
-        cv.fill_rect(24, 272, WIN_W - 48, 1, pal.border);
-
-        // winver-style license & project footer text
-        int32_t lic_w = cpos::ui::measure_label(font, LICENSE_LINE, 12.5f, 1);
-        cpos::ui::draw_label(cv, font, (WIN_W - lic_w) / 2, 286,
-                             LICENSE_LINE, pal.text_secondary, 12.5f, 1);
+        // License & clickable GitHub URL
+        int32_t lic_w = cpos::ui::measure_label(font, LICENSE_LINE, 12.0f, 1);
+        cpos::ui::draw_label(cv, font, (WIN_W - lic_w) / 2, 314,
+                             LICENSE_LINE, pal.text_secondary, 12.0f, 1);
 
         const char* link_txt = copied_url ? "Copied GitHub URL to clipboard!" : GITHUB_URL;
         url_w = cpos::ui::measure_label(font, link_txt, 12.5f, 1);
         url_x = (WIN_W - url_w) / 2;
-        url_y = 307;
+        url_y = 335;
         cpos::ui::draw_label(cv, font, url_x, url_y, link_txt, pal.accent_primary, 12.5f, 1);
         if (!copied_url) {
             cv.fill_rect(url_x, url_y + 15, url_w, 1, pal.accent_primary);
         }
 
-        // Bottom action bar (System Monitor + Copy Info on left, OK on right)
+        // Bottom Aero action bar
         int32_t fy = WIN_H - FOOTER_H;
         cv.fill_rect(0, fy, WIN_W, FOOTER_H, pal.bar_bg);
         cv.fill_rect(0, fy, WIN_W, 1, pal.bar_border);
+        cpos::ui::fill_alpha(cv, 0, fy + 1, WIN_W, 1, 0xFFFFFFu, light ? 120 : 28);
 
-        cpos::ui::draw_button(cv, font, pal, 16, fy + 10, 134, 28, "System Monitor...", false, false);
-        cpos::ui::draw_button(cv, font, pal, 158, fy + 10, 96, 28,
+        cpos::ui::draw_button(cv, font, pal, 18, fy + 11, 138, 30, "System Monitor...", false, false);
+        cpos::ui::draw_button(cv, font, pal, 164, fy + 11, 98, 30,
                               copied_specs ? "Copied!" : "Copy Info", false, copied_specs);
-        cpos::ui::draw_button(cv, font, pal, WIN_W - 96, fy + 10, 80, 28, "OK", false, true);
+        cpos::ui::draw_button(cv, font, pal, WIN_W - 102, fy + 11, 84, 30, "OK", false, true);
 
         win.present();
     };
@@ -306,15 +239,15 @@ int main() {
             int32_t my = static_cast<int32_t>(msg.a1);
             int32_t fy = WIN_H - FOOTER_H;
 
-            if (hit(mx, my, WIN_W - 96, fy + 10, 80, 28)) {
+            if (hit(mx, my, WIN_W - 102, fy + 11, 84, 30)) {
                 close_self();
                 break;
-            } else if (hit(mx, my, 16, fy + 10, 134, 28)) {
+            } else if (hit(mx, my, 18, fy + 11, 138, 30)) {
                 cpos::sys::spawn("1:/cpos/system/sysmon.elf");
-            } else if (hit(mx, my, 158, fy + 10, 96, 28)) {
+            } else if (hit(mx, my, 164, fy + 11, 98, 30)) {
                 char clip[320] = {};
                 int p = 0;
-                append_str(clip, p, sizeof(clip), "ComputiOS 0.4.0 (x86_64)\n");
+                append_str(clip, p, sizeof(clip), "ComputiOS 0.5.0 (x86_64)\n");
                 append_str(clip, p, sizeof(clip), "CPU: ");
                 append_str(clip, p, sizeof(clip), cpu);
                 append_str(clip, p, sizeof(clip), "\nMemory: ");

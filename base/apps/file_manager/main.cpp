@@ -2,18 +2,22 @@
 #include <stdint.h>
 
 namespace {
-    constexpr int32_t INIT_W = 840;
-    constexpr int32_t INIT_H = 540;
-    constexpr int32_t NAV_H = 40;
-    constexpr int32_t CMD_H = 38;
+    constexpr int32_t INIT_W = 860;
+    constexpr int32_t INIT_H = 560;
+    constexpr int32_t NAV_H = 44;
+    constexpr int32_t CMD_H = 40;
     constexpr int32_t TOP_H = NAV_H + CMD_H;
-    constexpr int32_t COL_HDR_H = 28;
-    constexpr int32_t SIDEBAR_W = 200;
-    constexpr int32_t STATUS_H = 32;
-    constexpr int32_t ROW_H = 30;
+    constexpr int32_t COL_HDR_H = 30;
+    constexpr int32_t SIDEBAR_W = 212;
+    constexpr int32_t STATUS_H = 30;
+    constexpr int32_t ROW_H = 32;
     constexpr int32_t DRIVE_CARD_H = 56;
     constexpr int32_t MAX_ENTRIES = 64;
     constexpr int32_t MAX_HIST = 32;
+    constexpr int MAX_DRIVES = 8;
+
+    constexpr int32_t QUICK_Y0 = TOP_H + 30;
+    constexpr int32_t DRIVES_Y0 = QUICK_Y0 + 6 * 28 + 34;
 
     inline int32_t imin(int32_t a, int32_t b) { return a < b ? a : b; }
     inline int32_t imax(int32_t a, int32_t b) { return a > b ? a : b; }
@@ -23,20 +27,17 @@ namespace {
     }
 
     struct DriveEntry {
-        const char* prefix;
-        const char* root_path;
-        const char* label;
+        char prefix[4];
+        char root_path[4];
+        char label[32];
         bool mounted;
         uint64_t used_bytes;
         uint64_t total_bytes;
         char summary[44];
     };
 
-    DriveEntry g_drives[] = {
-        { "1:", "1:/", "ComputiOS (1:/)", false, 0, 0, "Unmounted" },
-        { "2:", "2:/", "Data Volume (2:/)", false, 0, 0, "Unmounted" }
-    };
-    constexpr int DRIVE_COUNT = 2;
+    DriveEntry g_drives[MAX_DRIVES] = {};
+    int g_drive_count = 0;
 
     struct Breadcrumb {
         int32_t x;
@@ -45,12 +46,12 @@ namespace {
         char target[128];
     };
 
-    char g_home[128] = "1:/users/michael";
-    char g_desktop_dir[128] = "1:/users/michael/desktop";
-    char g_docs_dir[128] = "1:/users/michael/documents";
-    char g_dl_dir[128] = "1:/users/michael/downloads";
+    char g_home[128] = "1:/users/user";
+    char g_desktop_dir[128] = "1:/users/user/desktop";
+    char g_docs_dir[128] = "1:/users/user/documents";
+    char g_dl_dir[128] = "1:/users/user/downloads";
 
-    char g_cwd[128] = "1:/users/michael";
+    char g_cwd[128] = "1:/users/user";
     char g_addr_edit[128] = "";
     bool g_addr_focus = false;
     bool g_show_hidden = false;
@@ -111,7 +112,13 @@ namespace {
     }
 
     void format_size_short(uint64_t bytes, char* buf, int& pos, int max_len) {
-        if (bytes >= 1024ULL * 1024ULL) {
+        if (bytes >= 1024ULL * 1024ULL * 1024ULL) {
+            uint64_t tenths = (bytes * 10ULL + 512ULL * 1024ULL * 1024ULL) / (1024ULL * 1024ULL * 1024ULL);
+            append_u32(buf, pos, max_len, static_cast<uint32_t>(tenths / 10ULL));
+            append_str(buf, pos, max_len, ".");
+            append_u32(buf, pos, max_len, static_cast<uint32_t>(tenths % 10ULL));
+            append_str(buf, pos, max_len, " GiB");
+        } else if (bytes >= 1024ULL * 1024ULL) {
             uint64_t tenths = (bytes * 10ULL + 512ULL * 1024ULL) / (1024ULL * 1024ULL);
             append_u32(buf, pos, max_len, static_cast<uint32_t>(tenths / 10ULL));
             append_str(buf, pos, max_len, ".");
@@ -134,6 +141,7 @@ namespace {
         if (ends_with_ci(e.name, ".cfg")) return "Config File";
         if (ends_with_ci(e.name, ".bmp")) return "Bitmap Image";
         if (ends_with_ci(e.name, ".ttf")) return "TrueType Font";
+        if (ends_with_ci(e.name, ".drv")) return "Kernel Driver";
         return "File";
     }
 
@@ -142,6 +150,7 @@ namespace {
         if (ends_with_ci(e.name, ".cmd")) return 0x22C55Eu;
         if (ends_with_ci(e.name, ".elf")) return 0xA855F7u;
         if (ends_with_ci(e.name, ".bmp")) return 0x06B6D4u;
+        if (ends_with_ci(e.name, ".drv")) return 0xF97316u;
         return pal.accent_primary;
     }
 
@@ -165,22 +174,33 @@ namespace {
     }
 
     void refresh_drives() {
-        for (int d = 0; d < DRIVE_COUNT; d++) {
+        g_drive_count = 0;
+        for (int v = 1; v <= MAX_DRIVES; v++) {
+            char root[4] = { static_cast<char>('0' + v), ':', '/', '\0' };
             cpos::sys::FsStats st{};
-            if (cpos::sys::statfs(g_drives[d].root_path, &st) == 0 && st.total_blocks > 0) {
-                g_drives[d].mounted = true;
-                g_drives[d].used_bytes = st.used_blocks * st.block_size;
-                g_drives[d].total_bytes = st.total_blocks * st.block_size;
-                int p = 0;
+            if (cpos::sys::statfs(root, &st) == 0 && st.total_blocks > 0) {
+                DriveEntry& d = g_drives[g_drive_count++];
+                d = {};
+                d.prefix[0] = static_cast<char>('0' + v);
+                d.prefix[1] = ':';
+                d.prefix[2] = '\0';
+                cpos::gui::str_copy(d.root_path, root, sizeof(d.root_path));
+                d.mounted = true;
+                d.used_bytes = st.used_blocks * st.block_size;
+                d.total_bytes = st.total_blocks * st.block_size;
+
+                int lp = 0;
+                d.label[0] = '\0';
+                append_str(d.label, lp, sizeof(d.label), (v == 1) ? "ComputiOS (" : "Volume (");
+                append_str(d.label, lp, sizeof(d.label), root);
+                append_str(d.label, lp, sizeof(d.label), ")");
+
+                int sp = 0;
+                d.summary[0] = '\0';
                 uint64_t free_bytes = st.free_blocks * st.block_size;
-                format_size_short(free_bytes, g_drives[d].summary, p, sizeof(g_drives[d].summary));
-                append_str(g_drives[d].summary, p, sizeof(g_drives[d].summary), " free / ");
-                format_size_short(g_drives[d].total_bytes, g_drives[d].summary, p, sizeof(g_drives[d].summary));
-            } else {
-                g_drives[d].mounted = false;
-                g_drives[d].used_bytes = 0;
-                g_drives[d].total_bytes = 0;
-                cpos::gui::str_copy(g_drives[d].summary, "Unavailable", sizeof(g_drives[d].summary));
+                format_size_short(free_bytes, d.summary, sp, sizeof(d.summary));
+                append_str(d.summary, sp, sizeof(d.summary), " free / ");
+                format_size_short(d.total_bytes, d.summary, sp, sizeof(d.summary));
             }
         }
     }
@@ -196,7 +216,6 @@ namespace {
             g_ents[g_count++] = g_raw_ents[i];
         }
 
-        // Sort folders first, then alphabetically (case-insensitive)
         for (int32_t i = 0; i < g_count; i++) {
             for (int32_t j = i + 1; j < g_count; j++) {
                 bool di = (g_ents[i].type == cpos::sys::TYPE_DIR);
@@ -386,12 +405,12 @@ namespace {
         int len = cpos::gui::str_len(g_cwd);
         if (len < 3) return;
 
-        int32_t cur_x = start_x + 6;
-        int32_t limit_x = start_x + max_w - 8;
+        int32_t cur_x = start_x + 8;
+        int32_t limit_x = start_x + max_w - 10;
 
         auto push_crumb = [&](const char* lbl, const char* tgt) {
             if (g_crumb_count >= 12) return;
-            int32_t tw = cpos::ui::measure_label(font, lbl, 13.0f, 1) + 12;
+            int32_t tw = cpos::ui::measure_label(font, lbl, 12.5f, 1) + 14;
             if (cur_x + tw > limit_x) return;
             Breadcrumb& b = g_crumbs[g_crumb_count++];
             b.x = cur_x;
@@ -401,7 +420,6 @@ namespace {
             cur_x += tw + 14;
         };
 
-        // Drive root (e.g. "1:/")
         char root[4] = { g_cwd[0], g_cwd[1], g_cwd[2], '\0' };
         push_crumb(root, root);
 
@@ -431,6 +449,22 @@ namespace {
         if (g_scroll < 0) g_scroll = 0;
     }
 
+    bool consume_handoff(const char* file, char* out, int cap) {
+        int64_t lfd = cpos::sys::open(file, cpos::sys::O_READ);
+        if (lfd < 0) return false;
+        char lbuf[128] = {};
+        int64_t ln = cpos::sys::read(static_cast<uint64_t>(lfd), lbuf, sizeof(lbuf) - 1);
+        cpos::sys::close(static_cast<uint64_t>(lfd));
+        cpos::sys::unlink(file);
+        while (ln > 0 && (lbuf[ln - 1] == '\n' || lbuf[ln - 1] == '\r')) ln--;
+        if (ln > 0) {
+            lbuf[ln] = '\0';
+            cpos::gui::str_copy(out, lbuf, cap);
+            return true;
+        }
+        return false;
+    }
+
     void render(cpos::gui::Window& win, cpos::TrueTypeFont* font, const cpos::ui::Palette& pal) {
         auto& s = win.surface;
         int32_t w = s.w;
@@ -438,154 +472,166 @@ namespace {
         bool dark = (pal.mode == cpos::ui::ThemeMode::Dark);
         s.clear(pal.win_bg);
 
-        // --- Row 1: Navigation & Breadcrumb Address Bar ---
+        // --- Row 1: Navigation & Recessed Pill Breadcrumb Bar ---
         s.fill_rect(0, 0, w, NAV_H, pal.bar_bg);
         s.fill_rect(0, NAV_H - 1, w, 1, pal.border);
+        cpos::ui::fill_alpha(s, 0, 0, w, 1, 0xFFFFFFu, dark ? 24 : 110);
 
-        cpos::ui::draw_button(s, font, pal, 8, 7, 32, 26, "<", false, false);
-        cpos::ui::draw_button(s, font, pal, 44, 7, 32, 26, ">", false, false);
-        cpos::ui::draw_button(s, font, pal, 80, 7, 32, 26, "^", false, false);
+        cpos::ui::draw_button(s, font, pal, 10, 8, 32, 28, "<", false, false);
+        cpos::ui::draw_button(s, font, pal, 46, 8, 32, 28, ">", false, false);
+        cpos::ui::draw_button(s, font, pal, 82, 8, 32, 28, "^", false, false);
 
-        int32_t addr_x = 120;
-        int32_t addr_w = imax(120, w - 206);
-        s.fill_rect(addr_x, 7, addr_w, 26, pal.card_bg);
-        s.draw_rect(addr_x, 7, addr_w, 26, g_addr_focus ? pal.accent_primary : pal.border);
+        int32_t addr_x = 122;
+        int32_t addr_w = imax(120, w - 210);
+        uint32_t abg = dark ? 0x0B1320u : 0xE8F0F8u;
+        uint32_t abdr = g_addr_focus ? pal.accent_primary : (dark ? 0x324B68u : 0x9FB7D0u);
+        cpos::ui::draw_aero_pill(s, addr_x, 8, addr_w, 28, abg, abg, abg, abdr, 240, 14);
 
         if (g_addr_focus) {
             char disp[132] = {};
             cpos::gui::str_copy(disp, g_addr_edit, sizeof(disp));
             int dl = cpos::gui::str_len(disp);
             if (dl < 130) { disp[dl] = '_'; disp[dl + 1] = '\0'; }
-            cpos::ui::draw_label(s, font, addr_x + 8, 13, disp, pal.text_primary, 13.0f, 1);
+            cpos::ui::draw_label(s, font, addr_x + 12, 15, disp, pal.text_primary, 13.0f, 1);
         } else {
             build_breadcrumbs(font, addr_x, addr_w);
             for (int c = 0; c < g_crumb_count; c++) {
                 bool is_last = (c == g_crumb_count - 1);
                 if (is_last) {
-                    cpos::ui::fill_alpha(s, g_crumbs[c].x, 10, g_crumbs[c].w, 20, pal.accent_primary, 45);
+                    uint32_t cbg = cpos::ui::blend_rgb(pal.accent_primary, abg, dark ? 90 : 55);
+                    cpos::ui::draw_aero_pill(s, g_crumbs[c].x, 12, g_crumbs[c].w, 20,
+                                             cbg, cbg, cbg, pal.accent_primary, 220, 10);
                 }
-                cpos::ui::draw_label(s, font, g_crumbs[c].x + 6, 13, g_crumbs[c].label,
-                                     is_last ? pal.text_primary : pal.text_secondary, 13.0f, 1);
+                cpos::ui::draw_label(s, font, g_crumbs[c].x + 7, 15, g_crumbs[c].label,
+                                     is_last ? (dark ? 0xFFFFFFu : pal.text_primary) : pal.text_secondary,
+                                     12.5f, 1);
                 if (!is_last) {
-                    cpos::ui::draw_label(s, font, g_crumbs[c].x + g_crumbs[c].w + 3, 13, ">",
-                                         pal.text_secondary, 12.0f, 1);
+                    cpos::ui::draw_label(s, font, g_crumbs[c].x + g_crumbs[c].w + 3, 15, ">",
+                                         pal.text_secondary, 11.5f, 1);
                 }
             }
         }
 
-        cpos::ui::draw_button(s, font, pal, w - 78, 7, 70, 26, "Refresh", false, false);
+        cpos::ui::draw_button(s, font, pal, w - 80, 8, 70, 28, "Refresh", false, false);
 
         // --- Row 2: Action Command Bar ---
         s.fill_rect(0, NAV_H, w, CMD_H, pal.sidebar_bg);
         s.fill_rect(0, TOP_H - 1, w, 1, pal.bar_border);
 
         bool has_sel = (g_selected >= 0 && g_selected < g_count);
-        bool sel_is_file = has_sel && (g_ents[g_selected].type != cpos::sys::TYPE_DIR);
-
         int32_t cy = NAV_H + 6;
-        cpos::ui::draw_button(s, font, pal, 8,   cy, 62, 26, "Open", false, has_sel);
-        cpos::ui::draw_button(s, font, pal, 78,  cy, 58, 26, "Edit", false, false);
-        cpos::ui::draw_button(s, font, pal, 144, cy, 82, 26, "+ Folder", false, false);
-        cpos::ui::draw_button(s, font, pal, 234, cy, 68, 26, "+ File", false, false);
-        cpos::ui::draw_button(s, font, pal, 310, cy, 90, 26, "Copy Path", false, false);
+        cpos::ui::draw_button(s, font, pal, 10,  cy, 64, 28, "Open", false, has_sel);
+        cpos::ui::draw_button(s, font, pal, 80,  cy, 58, 28, "Edit", false, false);
+        cpos::ui::draw_button(s, font, pal, 144, cy, 84, 28, "+ Folder", false, false);
+        cpos::ui::draw_button(s, font, pal, 234, cy, 68, 28, "+ File", false, false);
+        cpos::ui::draw_button(s, font, pal, 308, cy, 92, 28, "Copy Path", false, false);
 
-        // Delete button (danger accent when an item is selected)
-        int32_t del_x = 408;
-        s.fill_rect(del_x, cy, 70, 26, has_sel ? pal.danger : pal.card_bg);
-        s.draw_rect(del_x, cy, 70, 26, has_sel ? 0xFF9898u : pal.border);
-        int32_t dlw = cpos::ui::measure_label(font, "Delete", 13.5f, 1);
-        cpos::ui::draw_label(s, font, del_x + (70 - dlw) / 2, cy + 6,
-                             "Delete", has_sel ? 0xFFFFFFu : pal.text_secondary, 13.5f, 1);
+        int32_t del_x = 406;
+        if (has_sel) {
+            cpos::ui::draw_aero_pill(s, del_x, cy, 72, 28, 0xF87171u, 0xDC2626u, 0x991B1Bu, 0xFECACAu, 240, 6);
+            int32_t dlw = cpos::ui::measure_label(font, "Delete", 13.5f, 1);
+            cpos::ui::draw_shadow_label(s, font, del_x + (72 - dlw) / 2, cy + 7, "Delete", 0xFFFFFFu, 13.5f, 1);
+        } else {
+            cpos::ui::draw_button(s, font, pal, del_x, cy, 72, 28, "Delete", false, false);
+        }
 
-        // Right-aligned Hidden files toggle
-        cpos::ui::draw_button(s, font, pal, w - 102, cy, 94, 26,
+        cpos::ui::draw_button(s, font, pal, w - 106, cy, 96, 28,
                               g_show_hidden ? "Hidden: On" : "Hidden: Off", false, g_show_hidden);
-        (void)sel_is_file;
 
-        // --- Left Sidebar: Quick Access + This PC ---
+        // --- Left Sidebar: Quick Access + Dynamic THIS PC ---
         int32_t body_h = h - TOP_H - STATUS_H;
         s.fill_rect(0, TOP_H, SIDEBAR_W, body_h, pal.sidebar_bg);
         s.fill_rect(SIDEBAR_W, TOP_H, 1, body_h, pal.border);
 
-        int32_t sy = TOP_H + 10;
-        cpos::ui::draw_label(s, font, 14, sy, "QUICK ACCESS", pal.text_secondary, 11.5f, 1);
-        sy += 20;
+        cpos::ui::draw_label(s, font, 16, TOP_H + 10, "QUICK ACCESS", pal.text_secondary, 11.0f, 1);
 
-        struct QuickLink { const char* name; const char* path; };
+        struct QuickLink { const char* name; const char* path; uint32_t dot; };
         QuickLink links[6] = {
-            { "Desktop",   g_desktop_dir },
-            { "Documents", g_docs_dir },
-            { "Downloads", g_dl_dir },
-            { "Home",      g_home },
-            { "Apps",      "1:/apps" },
-            { "System",    "1:/cpos/system" }
+            { "Desktop",   g_desktop_dir, 0x38BDF8u },
+            { "Documents", g_docs_dir,    0x60A5FAu },
+            { "Downloads", g_dl_dir,      0x34D399u },
+            { "Home",      g_home,        0xA78BFAu },
+            { "Apps",      "1:/apps",     0xF472B6u },
+            { "System",    "1:/cpos/system", 0xFBBF24u }
         };
         for (int q = 0; q < 6; q++) {
+            int32_t qy = QUICK_Y0 + q * 28;
             bool active = cpos::gui::str_eq(g_cwd, links[q].path);
             if (active) {
-                s.fill_rect(8, sy, SIDEBAR_W - 16, 26, pal.row_selected);
-                s.fill_rect(8, sy, 3, 26, pal.accent_primary);
+                uint32_t bg = pal.row_selected;
+                cpos::ui::draw_aero_pill(s, 10, qy, SIDEBAR_W - 20, 26,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, bg, 40), bg, bg,
+                                         pal.accent_primary, 235, 7);
+                s.fill_rect(12, qy + 5, 3, 16, pal.accent_hover);
             }
-            cpos::ui::draw_label(s, font, 20, sy + 6, links[q].name,
-                                 active ? pal.text_primary : pal.text_secondary, 13.5f, 1);
-            sy += 28;
+            cpos::ui::draw_aero_pill(s, 20, qy + 9, 8, 8,
+                                     cpos::ui::blend_rgb(0xFFFFFFu, links[q].dot, 100),
+                                     links[q].dot, links[q].dot, links[q].dot, 240, 4);
+            cpos::ui::draw_label(s, font, 35, qy + 6, links[q].name,
+                                 active ? (dark ? 0xFFFFFFu : pal.text_primary) : pal.text_secondary,
+                                 13.5f, 1);
         }
 
-        sy += 8;
-        s.fill_rect(12, sy, SIDEBAR_W - 24, 1, pal.border);
-        sy += 10;
-        cpos::ui::draw_label(s, font, 14, sy, "THIS PC", pal.text_secondary, 11.5f, 1);
-        sy += 20;
+        s.fill_rect(14, DRIVES_Y0 - 28, SIDEBAR_W - 28, 1, pal.border);
+        cpos::ui::draw_label(s, font, 16, DRIVES_Y0 - 18, "THIS PC", pal.text_secondary, 11.0f, 1);
 
-        for (int d = 0; d < DRIVE_COUNT; d++) {
+        for (int d = 0; d < g_drive_count; d++) {
+            int32_t dy = DRIVES_Y0 + d * DRIVE_CARD_H;
+            if (dy + 50 > h - STATUS_H - 4) break;
             bool active_drv = (g_cwd[0] == g_drives[d].prefix[0]);
-            if (active_drv) {
-                s.fill_rect(8, sy, SIDEBAR_W - 16, 50, pal.row_selected);
-                s.fill_rect(8, sy, 3, 50, pal.accent_primary);
-            }
-            cpos::ui::draw_label(s, font, 16, sy + 5, g_drives[d].label, pal.text_primary, 13.0f, 1);
+            uint32_t cbg = active_drv ? pal.row_selected : pal.card_bg;
+            uint32_t cbdr = active_drv ? pal.accent_primary : pal.border;
+            cpos::ui::draw_aero_pill(s, 10, dy, SIDEBAR_W - 20, 50,
+                                     cpos::ui::blend_rgb(0xFFFFFFu, cbg, active_drv ? 35 : 18),
+                                     cbg, cbg, cbdr, 235, 8);
 
-            int32_t bar_x = 16, bar_y = sy + 23, bar_w = SIDEBAR_W - 32, bar_h = 8;
-            s.fill_rect(bar_x, bar_y, bar_w, bar_h, pal.card_bg);
-            s.draw_rect(bar_x, bar_y, bar_w, bar_h, pal.border);
+            cpos::ui::draw_label(s, font, 18, dy + 6, g_drives[d].label,
+                                 active_drv ? (dark ? 0xFFFFFFu : pal.text_primary) : pal.text_primary,
+                                 12.5f, 1);
+
+            int32_t bar_x = 18, bar_y = dy + 23, bar_w = SIDEBAR_W - 36, bar_h = 8;
+            uint32_t trk = dark ? 0x09111Cu : 0xD8E3F0u;
+            cpos::ui::draw_aero_pill(s, bar_x, bar_y, bar_w, bar_h, trk, trk, trk, pal.border, 220, 4);
             if (g_drives[d].mounted && g_drives[d].total_bytes > 0) {
                 int32_t fw = static_cast<int32_t>((g_drives[d].used_bytes * static_cast<uint64_t>(bar_w - 2)) / g_drives[d].total_bytes);
-                if (fw < 1 && g_drives[d].used_bytes > 0) fw = 1;
+                if (fw < 4 && g_drives[d].used_bytes > 0) fw = 4;
                 if (fw > bar_w - 2) fw = bar_w - 2;
                 bool near_full = (g_drives[d].used_bytes * 10ULL >= g_drives[d].total_bytes * 9ULL);
-                s.fill_rect(bar_x + 1, bar_y + 1, fw, bar_h - 2, near_full ? pal.danger : pal.accent_primary);
+                uint32_t fc = near_full ? pal.danger : pal.accent_primary;
+                cpos::ui::draw_aero_pill(s, bar_x + 1, bar_y + 1, fw, bar_h - 2,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, fc, 110), fc, fc, fc, 250, 3);
             }
-            cpos::ui::draw_label(s, font, 16, sy + 34, g_drives[d].summary, pal.text_secondary, 11.0f, 1);
-            sy += DRIVE_CARD_H;
+            cpos::ui::draw_label(s, font, 18, dy + 34, g_drives[d].summary,
+                                 active_drv ? (dark ? 0xDCEBFFu : pal.text_secondary) : pal.text_secondary,
+                                 10.5f, 1);
         }
 
         // --- Main Explorer Table Pane ---
         int32_t pane_x = SIDEBAR_W + 1;
         int32_t pane_w = w - pane_x;
 
-        // Column header strip
         s.fill_rect(pane_x, TOP_H, pane_w, COL_HDR_H, pal.card_bg);
         s.fill_rect(pane_x, TOP_H + COL_HDR_H - 1, pane_w, 1, pal.border);
 
-        int32_t col_name = pane_x + 36;
-        int32_t col_type = pane_x + imax(220, pane_w - 210);
-        int32_t col_size = pane_x + imax(320, pane_w - 92);
+        int32_t col_name = pane_x + 42;
+        int32_t col_type = pane_x + imax(220, pane_w - 216);
+        int32_t col_size = pane_x + imax(320, pane_w - 94);
 
-        cpos::ui::draw_label(s, font, col_name, TOP_H + 7, "Name", pal.text_secondary, 12.5f, 1);
-        cpos::ui::draw_label(s, font, col_type, TOP_H + 7, "Type", pal.text_secondary, 12.5f, 1);
-        cpos::ui::draw_label(s, font, col_size, TOP_H + 7, "Size", pal.text_secondary, 12.5f, 1);
+        cpos::ui::draw_label(s, font, col_name, TOP_H + 8, "Name", pal.text_secondary, 12.0f, 1);
+        cpos::ui::draw_label(s, font, col_type, TOP_H + 8, "Type", pal.text_secondary, 12.0f, 1);
+        cpos::ui::draw_label(s, font, col_size, TOP_H + 8, "Size", pal.text_secondary, 12.0f, 1);
 
-        int32_t list_y0 = TOP_H + COL_HDR_H + 4;
-        int32_t list_h = h - STATUS_H - list_y0 - 4;
+        int32_t list_y0 = TOP_H + COL_HDR_H + 6;
+        int32_t list_h = h - STATUS_H - list_y0 - 6;
         int32_t visible_rows = imax(1, list_h / ROW_H);
         int32_t max_scroll = imax(0, g_count - visible_rows);
         if (g_scroll > max_scroll) g_scroll = max_scroll;
 
         if (g_count == 0) {
-            cpos::ui::draw_label(s, font, pane_x + 24, list_y0 + 18,
+            cpos::ui::draw_label(s, font, pane_x + 26, list_y0 + 20,
                                  "This folder is empty.", pal.text_secondary, 14.0f, 1);
         } else {
-            int32_t row_w = pane_w - ((g_count > visible_rows) ? 20 : 12);
+            int32_t row_w = pane_w - ((g_count > visible_rows) ? 24 : 16);
             for (int32_t r = 0; r < visible_rows; r++) {
                 int32_t idx = g_scroll + r;
                 if (idx >= g_count) break;
@@ -594,40 +640,48 @@ namespace {
                 bool sel = (idx == g_selected);
 
                 if (sel) {
-                    s.fill_rect(pane_x + 6, ry, row_w, ROW_H - 2, pal.row_selected);
-                    s.draw_rect(pane_x + 6, ry, row_w, ROW_H - 2, pal.accent_primary);
+                    uint32_t bg = pal.row_selected;
+                    cpos::ui::draw_aero_pill(s, pane_x + 8, ry + 1, row_w, ROW_H - 3,
+                                             cpos::ui::blend_rgb(0xFFFFFFu, bg, 50), bg,
+                                             cpos::ui::blend_rgb(0x000000u, bg, 45),
+                                             pal.accent_primary, 240, 7);
                 } else if ((r & 1) == 1) {
-                    cpos::ui::fill_alpha(s, pane_x + 6, ry, row_w, ROW_H - 2,
+                    cpos::ui::fill_alpha(s, pane_x + 10, ry + 1, row_w - 4, ROW_H - 3,
                                          dark ? 0xFFFFFFu : 0x000000u, 8);
                 }
 
                 uint32_t badge = file_badge_color(g_ents[idx], pal);
-                s.fill_rect(pane_x + 14, ry + 7, 14, 14, badge);
-                s.draw_rect(pane_x + 14, ry + 7, 14, 14, dark ? 0x0A1018u : 0xFFFFFFu);
+                cpos::ui::draw_aero_pill(s, pane_x + 16, ry + 7, 18, 18,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, badge, 115),
+                                         badge,
+                                         cpos::ui::blend_rgb(0x000000u, badge, 80),
+                                         cpos::ui::blend_rgb(0xFFFFFFu, badge, 95), 245, 5);
 
                 uint32_t fg = sel ? (dark ? 0xFFFFFFu : pal.text_primary) : pal.text_primary;
                 uint32_t sub = sel ? (dark ? 0xDCEBFFu : pal.text_primary) : pal.text_secondary;
 
-                cpos::ui::draw_label(s, font, col_name, ry + 6, g_ents[idx].name, fg, 14.0f, 1);
-                cpos::ui::draw_label(s, font, col_type, ry + 7, file_type_label(g_ents[idx]), sub, 12.5f, 1);
+                cpos::ui::draw_label(s, font, col_name, ry + 7, g_ents[idx].name, fg, 14.0f, 1);
+                cpos::ui::draw_label(s, font, col_type, ry + 8, file_type_label(g_ents[idx]), sub, 12.5f, 1);
 
                 if (g_ents[idx].type != cpos::sys::TYPE_DIR) {
                     char sz[24] = {};
                     int sp = 0;
                     format_size_short(g_ents[idx].size, sz, sp, sizeof(sz));
-                    cpos::ui::draw_label(s, font, col_size, ry + 7, sz, sub, 12.5f, 1);
+                    cpos::ui::draw_label(s, font, col_size, ry + 8, sz, sub, 12.5f, 1);
                 }
             }
 
-            // Simple scrollbar when items overflow
             if (g_count > visible_rows) {
-                int32_t sbx = w - 11;
+                int32_t sbx = w - 12;
                 int32_t sby = list_y0;
-                int32_t sbh = visible_rows * ROW_H - 2;
-                s.fill_rect(sbx, sby, 6, sbh, pal.card_bg);
+                int32_t sbh = visible_rows * ROW_H - 4;
+                cpos::ui::draw_aero_pill(s, sbx, sby, 6, sbh,
+                                         pal.card_bg, pal.card_bg, pal.card_bg, pal.border, 175, 3);
                 int32_t thumb_h = imax(24, (sbh * visible_rows) / g_count);
                 int32_t thumb_y = sby + ((sbh - thumb_h) * g_scroll) / imax(1, max_scroll);
-                s.fill_rect(sbx, thumb_y, 6, thumb_h, pal.accent_primary);
+                cpos::ui::draw_aero_pill(s, sbx, thumb_y, 6, thumb_h,
+                                         pal.accent_hover, pal.accent_primary, pal.accent_primary,
+                                         pal.accent_hover, 240, 3);
             }
         }
 
@@ -640,9 +694,9 @@ namespace {
         int cp = 0;
         append_u32(count_str, cp, sizeof(count_str), static_cast<uint32_t>(g_count));
         append_str(count_str, cp, sizeof(count_str), (g_count == 1) ? " item" : " items");
-        cpos::ui::draw_label(s, font, 14, st_y + 9, count_str, pal.text_secondary, 12.5f, 1);
-        s.fill_rect(96, st_y + 7, 1, STATUS_H - 14, pal.border);
-        cpos::ui::draw_label(s, font, 108, st_y + 9, g_status, pal.text_primary, 12.5f, 1);
+        cpos::ui::draw_label(s, font, 14, st_y + 8, count_str, pal.text_secondary, 12.0f, 1);
+        s.fill_rect(94, st_y + 7, 1, STATUS_H - 14, pal.border);
+        cpos::ui::draw_label(s, font, 106, st_y + 8, g_status, pal.text_primary, 12.0f, 1);
 
         win.present();
     }
@@ -672,16 +726,8 @@ int main() {
 
     char start_dir[128] = {};
     cpos::gui::str_copy(start_dir, g_home, sizeof(start_dir));
-    {
-        int64_t lfd = cpos::sys::open("1:/cpos/system/launch_fm.txt", cpos::sys::O_READ);
-        if (lfd >= 0) {
-            char lbuf[128] = {};
-            int64_t ln = cpos::sys::read(static_cast<uint64_t>(lfd), lbuf, sizeof(lbuf) - 1);
-            cpos::sys::close(static_cast<uint64_t>(lfd));
-            cpos::sys::unlink("1:/cpos/system/launch_fm.txt");
-            while (ln > 0 && (lbuf[ln - 1] == '\n' || lbuf[ln - 1] == '\r')) ln--;
-            if (ln > 0) { lbuf[ln] = '\0'; cpos::gui::str_copy(start_dir, lbuf, sizeof(start_dir)); }
-        }
+    if (!consume_handoff("1:/cpos/system/launch_fm.txt", start_dir, sizeof(start_dir))) {
+        consume_handoff("1:/cpos/system/fm_open.txt", start_dir, sizeof(start_dir));
     }
 
     navigate_to(start_dir);
@@ -709,8 +755,8 @@ int main() {
 
         int32_t w = win.surface.w;
         int32_t h = win.surface.h;
-        int32_t list_y0 = TOP_H + COL_HDR_H + 4;
-        int32_t visible_rows = imax(1, (h - STATUS_H - list_y0 - 4) / ROW_H);
+        int32_t list_y0 = TOP_H + COL_HDR_H + 6;
+        int32_t visible_rows = imax(1, (h - STATUS_H - list_y0 - 6) / ROW_H);
 
         if (msg.type == cpos::sys::MSG_KEY_EVENT) {
             uint32_t code = static_cast<uint32_t>(msg.a0);
@@ -738,36 +784,36 @@ int main() {
                 continue;
             }
 
-            if (code == 0x48 || code == 0x148) { // Up
+            if (code == 0x48 || code == 0x148) {
                 if (g_count > 0) {
                     g_selected = (g_selected <= 0) ? 0 : (g_selected - 1);
                     ensure_selected_visible(visible_rows);
                     render(win, font, pal);
                 }
-            } else if (code == 0x50 || code == 0x150) { // Down
+            } else if (code == 0x50 || code == 0x150) {
                 if (g_count > 0) {
                     g_selected = (g_selected < 0) ? 0 : imin(g_count - 1, g_selected + 1);
                     ensure_selected_visible(visible_rows);
                     render(win, font, pal);
                 }
-            } else if (code == 0x49 || code == 0x149) { // PageUp
+            } else if (code == 0x49 || code == 0x149) {
                 g_scroll = imax(0, g_scroll - visible_rows);
                 render(win, font, pal);
-            } else if (code == 0x51 || code == 0x151) { // PageDown
+            } else if (code == 0x51 || code == 0x151) {
                 g_scroll = imin(imax(0, g_count - visible_rows), g_scroll + visible_rows);
                 render(win, font, pal);
-            } else if (code == 0x1C || code == 0x11C) { // Enter
+            } else if (code == 0x1C || code == 0x11C) {
                 if (g_selected >= 0 && g_selected < g_count) {
                     open_entry(g_selected);
                     render(win, font, pal);
                 }
-            } else if (code == 0x0E) { // Backspace
+            } else if (code == 0x0E) {
                 go_up();
                 render(win, font, pal);
-            } else if (code == 0x53 || code == 0x153) { // Delete
+            } else if (code == 0x53 || code == 0x153) {
                 delete_selected();
                 render(win, font, pal);
-            } else if (code == 0x3F) { // F5 Refresh
+            } else if (code == 0x3F) {
                 refresh();
                 render(win, font, pal);
             }
@@ -778,20 +824,15 @@ int main() {
             int32_t lx = static_cast<int32_t>(msg.a0);
             int32_t ly = static_cast<int32_t>(msg.a1);
 
-            // Row 1: Nav + Breadcrumbs + Refresh
             if (ly < NAV_H) {
                 g_addr_focus = false;
-                int32_t addr_x = 120;
-                int32_t addr_w = imax(120, w - 206);
-                if (hit(lx, ly, 8, 7, 32, 26)) {
-                    go_back();
-                } else if (hit(lx, ly, 44, 7, 32, 26)) {
-                    go_forward();
-                } else if (hit(lx, ly, 80, 7, 32, 26)) {
-                    go_up();
-                } else if (hit(lx, ly, w - 78, 7, 70, 26)) {
-                    refresh();
-                } else if (hit(lx, ly, addr_x, 7, addr_w, 26)) {
+                int32_t addr_x = 122;
+                int32_t addr_w = imax(120, w - 210);
+                if (hit(lx, ly, 10, 8, 32, 28)) go_back();
+                else if (hit(lx, ly, 46, 8, 32, 28)) go_forward();
+                else if (hit(lx, ly, 82, 8, 32, 28)) go_up();
+                else if (hit(lx, ly, w - 80, 8, 70, 28)) refresh();
+                else if (hit(lx, ly, addr_x, 8, addr_w, 28)) {
                     bool clicked_crumb = false;
                     for (int c = 0; c < g_crumb_count; c++) {
                         if (lx >= g_crumbs[c].x && lx < g_crumbs[c].x + g_crumbs[c].w) {
@@ -809,17 +850,16 @@ int main() {
                 continue;
             }
 
-            // Row 2: Command Bar
             if (ly < TOP_H) {
                 g_addr_focus = false;
                 int32_t cy = NAV_H + 6;
-                if (hit(lx, ly, 8, cy, 62, 26)) open_entry(g_selected);
-                else if (hit(lx, ly, 78, cy, 58, 26)) edit_selected();
-                else if (hit(lx, ly, 144, cy, 82, 26)) create_new_folder();
-                else if (hit(lx, ly, 234, cy, 68, 26)) create_new_file();
-                else if (hit(lx, ly, 310, cy, 90, 26)) copy_selected_path();
-                else if (hit(lx, ly, 408, cy, 70, 26)) delete_selected();
-                else if (hit(lx, ly, w - 102, cy, 94, 26)) {
+                if (hit(lx, ly, 10, cy, 64, 28)) open_entry(g_selected);
+                else if (hit(lx, ly, 80, cy, 58, 28)) edit_selected();
+                else if (hit(lx, ly, 144, cy, 84, 28)) create_new_folder();
+                else if (hit(lx, ly, 234, cy, 68, 28)) create_new_file();
+                else if (hit(lx, ly, 308, cy, 92, 28)) copy_selected_path();
+                else if (hit(lx, ly, 406, cy, 72, 28)) delete_selected();
+                else if (hit(lx, ly, w - 106, cy, 96, 28)) {
                     g_show_hidden = !g_show_hidden;
                     refresh();
                 }
@@ -829,30 +869,28 @@ int main() {
 
             g_addr_focus = false;
 
-            // Left Sidebar
             if (lx < SIDEBAR_W && ly < h - STATUS_H) {
                 const char* qpaths[6] = {
                     g_desktop_dir, g_docs_dir, g_dl_dir, g_home, "1:/apps", "1:/cpos/system"
                 };
-                int32_t qy0 = TOP_H + 30;
                 for (int q = 0; q < 6; q++) {
-                    if (ly >= qy0 + q * 28 && ly < qy0 + q * 28 + 26) {
+                    if (ly >= QUICK_Y0 + q * 28 && ly < QUICK_Y0 + q * 28 + 26) {
                         navigate_to(qpaths[q]);
                         render(win, font, pal);
                         goto done_mouse;
                     }
                 }
-                int32_t dy0 = qy0 + 6 * 28 + 38;
-                for (int d = 0; d < DRIVE_COUNT; d++) {
-                    if (ly >= dy0 + d * DRIVE_CARD_H && ly < dy0 + d * DRIVE_CARD_H + 50) {
+                for (int d = 0; d < g_drive_count; d++) {
+                    int32_t dy = DRIVES_Y0 + d * DRIVE_CARD_H;
+                    if (dy + 50 > h - STATUS_H - 4) break;
+                    if (ly >= dy && ly < dy + 50) {
                         navigate_to(g_drives[d].root_path);
                         render(win, font, pal);
                         goto done_mouse;
                     }
                 }
             } else if (lx > SIDEBAR_W && ly >= list_y0 && ly < h - STATUS_H) {
-                // Scrollbar click
-                if (g_count > visible_rows && lx >= w - 16) {
+                if (g_count > visible_rows && lx >= w - 18) {
                     int32_t mid = list_y0 + (visible_rows * ROW_H) / 2;
                     if (ly < mid) g_scroll = imax(0, g_scroll - visible_rows / 2);
                     else g_scroll = imin(g_count - visible_rows, g_scroll + visible_rows / 2);

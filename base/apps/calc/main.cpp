@@ -2,8 +2,8 @@
 #include <stdint.h>
 
 namespace {
-    constexpr int32_t WIN_W = 292;
-    constexpr int32_t WIN_H = 396;
+    constexpr int32_t WIN_W = 304;
+    constexpr int32_t WIN_H = 420;
 
     bool hit(int32_t mx, int32_t my, int32_t x, int32_t y, int32_t w, int32_t h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
@@ -56,7 +56,6 @@ namespace {
             else { append_str(out, p, cap, "-"); v = -v; }
         }
 
-        // Round to 6 decimal places
         uint64_t scaled = static_cast<uint64_t>(v * 1000000.0 + 0.5);
         uint64_t int_part = scaled / 1000000ULL;
         uint64_t frac_part = scaled % 1000000ULL;
@@ -229,40 +228,110 @@ int main() {
     CalcState calc{};
 
     static constexpr const char* KEYS[5][4] = {
-        { "C",  "CE", "BS", "/" },
-        { "7",  "8",  "9",  "*" },
-        { "4",  "5",  "6",  "-" },
-        { "1",  "2",  "3",  "+" },
-        { "+/-","0",  ".",  "=" }
+        { "C",   "CE", "<-", "/" },
+        { "7",   "8",  "9",  "*" },
+        { "4",   "5",  "6",  "-" },
+        { "1",   "2",  "3",  "+" },
+        { "+/-", "0",  ".",  "=" }
     };
 
     auto render = [&]() {
         auto& s = win.surface;
+        bool light = (pal.mode == cpos::ui::ThemeMode::Light);
         s.clear(pal.win_bg);
 
-        // Display panel
-        s.fill_rect(12, 12, WIN_W - 24, 84, pal.card_bg);
-        s.draw_rect(12, 12, WIN_W - 24, 84, pal.border);
+        // Subtle ambient top wash
+        for (int32_t y = 0; y < 96; y++) {
+            uint8_t a = static_cast<uint8_t>(((96 - y) * (light ? 22 : 34)) / 96);
+            s.fill_rect(0, y, WIN_W, 1, cpos::ui::blend_rgb(pal.accent_primary, pal.win_bg, a));
+        }
 
-        int32_t ew = cpos::ui::measure_label(font, calc.expr, 13.0f, 1);
-        cpos::ui::draw_label(s, font, WIN_W - 22 - ew, 22, calc.expr, pal.text_secondary, 13.0f, 1);
+        // Recessed rounded Aero LCD display panel
+        int32_t dx = 14, dy = 14, dw = WIN_W - 28, dh = 96;
+        uint32_t d_top = light ? 0xE6EFF8u : 0x09111Cu;
+        uint32_t d_mid = light ? 0xF3F8FDu : 0x0E1826u;
+        uint32_t d_bot = light ? 0xFFFFFFu : 0x132032u;
+        uint32_t d_bdr = light ? 0x9EB6D0u : 0x354E6Bu;
+        cpos::ui::draw_aero_pill(s, dx, dy, dw, dh, d_top, d_mid, d_bot, d_bdr, 245, 12);
 
-        float disp_sz = (cpos::gui::str_len(calc.display) > 12) ? 20.0f : 28.0f;
-        int32_t dw = cpos::ui::measure_label(font, calc.display, disp_sz, 2);
-        cpos::ui::draw_label(s, font, WIN_W - 22 - dw, 48, calc.display, pal.text_primary, disp_sz, 2);
+        // Expression line
+        int32_t ew = cpos::ui::measure_label(font, calc.expr, 13.5f, 1);
+        cpos::ui::draw_label(s, font, dx + dw - 16 - ew, dy + 14,
+                             calc.expr, pal.text_secondary, 13.5f, 1);
 
-        // 5x4 keypad grid
-        int32_t gx = 12, gy = 108;
-        int32_t gap = 8;
-        int32_t bw = (WIN_W - 24 - gap * 3) / 4;
-        int32_t bh = 48;
+        // Main numeric display
+        float disp_sz = (cpos::gui::str_len(calc.display) > 12) ? 21.0f : 32.0f;
+        int32_t tw = cpos::ui::measure_label(font, calc.display, disp_sz, 2);
+        int32_t ty = (disp_sz > 24.0f) ? (dy + 44) : (dy + 52);
+        if (!light) {
+            cpos::ui::draw_shadow_label(s, font, dx + dw - 16 - tw, ty,
+                                        calc.display, pal.text_primary, disp_sz, 2);
+        } else {
+            cpos::ui::draw_label(s, font, dx + dw - 16 - tw, ty,
+                                 calc.display, pal.text_primary, disp_sz, 2);
+        }
+
+        // 5x4 Glossy Aero keypad grid
+        int32_t gx = 14, gy = 124;
+        int32_t gap = 9;
+        int32_t bw = (WIN_W - 28 - gap * 3) / 4;
+        int32_t bh = 50;
 
         for (int r = 0; r < 5; r++) {
             for (int c = 0; c < 4; c++) {
                 int32_t bx = gx + c * (bw + gap);
                 int32_t by = gy + r * (bh + gap);
+                const char* k = KEYS[r][c];
                 bool is_eq = (r == 4 && c == 3);
-                cpos::ui::draw_button(s, font, pal, bx, by, bw, bh, KEYS[r][c], false, is_eq);
+                bool is_op = (c == 3 && !is_eq);
+                bool is_fn = (r == 0 && c < 3);
+                bool op_active = is_op && (calc.op == k[0]);
+
+                uint32_t top_c, mid_c, bot_c, bdr_c, fg_c;
+                bool shadow_txt = !light;
+
+                if (is_eq || op_active) {
+                    top_c = cpos::ui::blend_rgb(0xFFFFFFu, pal.accent_primary, 120);
+                    mid_c = pal.accent_primary;
+                    bot_c = cpos::ui::blend_rgb(0x000000u, pal.accent_primary, 85);
+                    bdr_c = cpos::ui::blend_rgb(0xFFFFFFu, pal.accent_primary, 150);
+                    fg_c = 0xFFFFFFu;
+                    shadow_txt = true;
+                } else if (is_op) {
+                    uint32_t tint = cpos::ui::blend_rgb(pal.accent_primary,
+                                                        light ? 0xE6EFF8u : 0x1A293Du,
+                                                        light ? 48 : 88);
+                    top_c = cpos::ui::blend_rgb(0xFFFFFFu, tint, light ? 150 : 65);
+                    mid_c = tint;
+                    bot_c = cpos::ui::blend_rgb(0x000000u, tint, light ? 25 : 70);
+                    bdr_c = cpos::ui::blend_rgb(pal.accent_primary, pal.border, 130);
+                    fg_c = light ? pal.text_primary : 0xE2F0FFu;
+                } else if (is_fn) {
+                    top_c = light ? 0xF5F8FCu : 0x354860u;
+                    mid_c = light ? 0xDFE9F4u : 0x223246u;
+                    bot_c = light ? 0xC9D9EAu : 0x162232u;
+                    bdr_c = light ? 0x9AB0C8u : 0x4E6886u;
+                    fg_c = (c == 0) ? (light ? 0xC82828u : 0xFCA5A5u) : pal.text_primary;
+                } else {
+                    top_c = light ? 0xFFFFFFu : 0x25374Du;
+                    mid_c = light ? 0xEFF5FCu : 0x182638u;
+                    bot_c = light ? 0xDBE6F2u : 0x101A28u;
+                    bdr_c = light ? 0xA8BDD4u : 0x3A526Du;
+                    fg_c = pal.text_primary;
+                }
+
+                cpos::ui::draw_aero_pill(s, bx, by, bw, bh, top_c, mid_c, bot_c, bdr_c, 245, 10);
+
+                float fsz = (cpos::gui::str_len(k) == 1) ? 17.0f : 14.0f;
+                int32_t lw = cpos::ui::measure_label(font, k, fsz, 2);
+                int32_t lh = (font && font->valid()) ? font->line_height(fsz) : 14;
+                int32_t tx = bx + (bw - lw) / 2;
+                int32_t ty_k = by + (bh - lh) / 2;
+                if (shadow_txt) {
+                    cpos::ui::draw_shadow_label(s, font, tx, ty_k, k, fg_c, fsz, 2);
+                } else {
+                    cpos::ui::draw_label(s, font, tx, ty_k, k, fg_c, fsz, 2);
+                }
             }
         }
 
@@ -289,9 +358,9 @@ int main() {
             int32_t mx = static_cast<int32_t>(msg.a0);
             int32_t my = static_cast<int32_t>(msg.a1);
 
-            int32_t gx = 12, gy = 108, gap = 8;
-            int32_t bw = (WIN_W - 24 - gap * 3) / 4;
-            int32_t bh = 48;
+            int32_t gx = 14, gy = 124, gap = 9;
+            int32_t bw = (WIN_W - 28 - gap * 3) / 4;
+            int32_t bh = 50;
 
             for (int r = 0; r < 5; r++) {
                 for (int c = 0; c < 4; c++) {
@@ -305,7 +374,7 @@ int main() {
                         cpos::gui::str_copy(calc.display, "0", sizeof(calc.display));
                         calc.fresh_entry = true;
                         calc.error = false;
-                    } else if (cpos::gui::str_eq(k, "BS")) calc.backspace();
+                    } else if (cpos::gui::str_eq(k, "<-")) calc.backspace();
                     else if (cpos::gui::str_eq(k, "+/-")) calc.toggle_sign();
                     else if (cpos::gui::str_eq(k, ".")) calc.push_dot();
                     else if (cpos::gui::str_eq(k, "=")) calc.evaluate();
@@ -325,16 +394,16 @@ int main() {
             if (code == 0x1D || code == 0x11D) { ctrl = pressed; continue; }
             if (!pressed) continue;
 
-            if (ctrl && code == 0x2E) { // Ctrl+C copy display
+            if (ctrl && code == 0x2E) {
                 cpos::sys::clipboard_set(calc.display, static_cast<uint64_t>(cpos::gui::str_len(calc.display)));
                 continue;
             }
-            if (code == 0x01) { // Escape -> Clear
+            if (code == 0x01) {
                 calc.clear_all();
                 render();
                 continue;
             }
-            if (code == 0x11C) { // Numpad Enter
+            if (code == 0x11C) {
                 calc.evaluate();
                 render();
                 continue;

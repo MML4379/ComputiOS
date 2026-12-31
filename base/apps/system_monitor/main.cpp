@@ -2,8 +2,8 @@
 #include <stdint.h>
 
 namespace {
-    constexpr int32_t WIN_W = 720;
-    constexpr int32_t WIN_H = 480;
+    constexpr int32_t WIN_W = 740;
+    constexpr int32_t WIN_H = 500;
     constexpr int32_t MAX_CPUS = 16;
     constexpr int32_t MAX_PROCS = 32;
     constexpr int32_t HIST_LEN = 60;
@@ -85,7 +85,7 @@ namespace {
         uint32_t threads;
         uint32_t handles;
         uint32_t caps;
-        uint32_t cpu_pct10; // tenths of a percent (0..1000)
+        uint32_t cpu_pct10;
         uint64_t mem_bytes;
         char name[32];
     };
@@ -108,26 +108,29 @@ namespace {
     void draw_history_chart(cpos::gui::Surface& cv, const cpos::ui::Palette& pal,
                             int32_t x, int32_t y, int32_t w, int32_t h,
                             const HistoryRing& hist, uint32_t line_col) {
-        uint32_t bg = (pal.mode == cpos::ui::ThemeMode::Dark) ? 0x0C131Du : 0xEFF4FAu;
-        uint32_t grid = (pal.mode == cpos::ui::ThemeMode::Dark) ? 0x1A2636u : 0xD4DFECu;
-        cv.fill_rect(x, y, w, h, bg);
+        bool dark = (pal.mode == cpos::ui::ThemeMode::Dark);
+        uint32_t bg = dark ? 0x09111Cu : 0xEFF5FCu;
+        uint32_t grid = dark ? 0x162436u : 0xD2DFEEu;
+
+        cpos::ui::draw_aero_pill(cv, x, y, w, h, bg, bg, bg, pal.border, 245, 7);
 
         for (int g = 1; g < 4; g++) {
             int32_t gy = y + (h * g) / 4;
-            cv.fill_rect(x + 1, gy, w - 2, 1, grid);
+            cv.fill_rect(x + 3, gy, w - 6, 1, grid);
         }
         for (int g = 1; g < 6; g++) {
             int32_t gx = x + (w * g) / 6;
-            cv.fill_rect(gx, y + 1, 1, h - 2, grid);
+            cv.fill_rect(gx, y + 3, 1, h - 6, grid);
         }
 
-        int32_t inner_x = x + 1;
-        int32_t inner_y = y + 2;
-        int32_t inner_w = w - 2;
-        int32_t inner_h = h - 3;
+        int32_t inner_x = x + 3;
+        int32_t inner_y = y + 3;
+        int32_t inner_w = w - 6;
+        int32_t inner_h = h - 6;
         if (inner_w <= 0 || inner_h <= 0) return;
 
-        uint32_t fill_col = cpos::ui::blend_rgb(line_col, bg, 85);
+        uint32_t fill_col = cpos::ui::blend_rgb(line_col, bg, dark ? 92 : 68);
+        uint32_t peak_col = cpos::ui::blend_rgb(0xFFFFFFu, line_col, dark ? 60 : 15);
 
         for (int i = 0; i < HIST_LEN; i++) {
             int32_t x0 = inner_x + (i * inner_w) / HIST_LEN;
@@ -138,23 +141,25 @@ namespace {
             if (bh > 0) {
                 int32_t top_y = inner_y + (inner_h - bh);
                 cv.fill_rect(x0, top_y, cw, bh, fill_col);
-                cv.fill_rect(x0, top_y, cw, imin(2, bh), line_col);
+                cv.fill_rect(x0, top_y, cw, imin(2, bh), peak_col);
             }
         }
-
-        cv.draw_rect(x, y, w, h, pal.border);
     }
 
-    void draw_progress_bar(cpos::gui::Surface& cv, const cpos::ui::Palette& pal,
-                           int32_t x, int32_t y, int32_t w, int32_t h,
-                           int32_t pct, uint32_t fill_col) {
-        uint32_t track = (pal.mode == cpos::ui::ThemeMode::Dark) ? 0x0C131Du : 0xDCE5F0u;
-        cv.fill_rect(x, y, w, h, track);
-        int32_t fw = (iclamp(pct, 0, 100) * (w - 2)) / 100;
-        if (fw > 0) {
-            cv.fill_rect(x + 1, y + 1, fw, h - 2, fill_col);
+    void draw_aero_progress(cpos::gui::Surface& cv, const cpos::ui::Palette& pal,
+                            int32_t x, int32_t y, int32_t w, int32_t h,
+                            int32_t pct, uint32_t fill_col) {
+        uint32_t track = (pal.mode == cpos::ui::ThemeMode::Dark) ? 0x09111Cu : 0xDCE5F0u;
+        cpos::ui::draw_aero_pill(cv, x, y, w, h, track, track, track, pal.border, 235, h / 2);
+        int32_t fw = (iclamp(pct, 0, 100) * (w - 4)) / 100;
+        if (fw >= 8) {
+            cpos::ui::draw_aero_pill(cv, x + 2, y + 2, fw, h - 4,
+                                     cpos::ui::blend_rgb(0xFFFFFFu, fill_col, 115),
+                                     fill_col,
+                                     cpos::ui::blend_rgb(0x000000u, fill_col, 70),
+                                     cpos::ui::blend_rgb(0xFFFFFFu, fill_col, 120),
+                                     250, (h - 4) / 2);
         }
-        cv.draw_rect(x, y, w, h, pal.border);
     }
 }
 
@@ -193,7 +198,7 @@ int main() {
     uint64_t ram_used_mb = 0;
     int32_t ram_pct = 0;
 
-    int active_tab = 0; // 0 = Processes, 1 = Performance
+    int active_tab = 0;
     int selected_pid = -1;
     int scroll_off = 0;
     char status_msg[64] = "";
@@ -328,14 +333,16 @@ int main() {
 
     auto render = [&]() {
         auto& cv = win.surface;
+        bool dark = (pal.mode == cpos::ui::ThemeMode::Dark);
         cv.clear(pal.win_bg);
 
-        // Header bar with tab pills and uptime
-        cv.fill_rect(0, 0, WIN_W, 46, pal.sidebar_bg);
-        cv.fill_rect(0, 45, WIN_W, 1, pal.border);
+        // Top Aero bar with pill tabs and uptime badge
+        cv.fill_rect(0, 0, WIN_W, 48, pal.bar_bg);
+        cv.fill_rect(0, 47, WIN_W, 1, pal.bar_border);
+        cpos::ui::fill_alpha(cv, 0, 0, WIN_W, 1, 0xFFFFFFu, dark ? 24 : 110);
 
-        cpos::ui::draw_button(cv, font, pal, 14, 9, 118, 28, "Processes", false, active_tab == 0);
-        cpos::ui::draw_button(cv, font, pal, 140, 9, 128, 28, "Performance", false, active_tab == 1);
+        cpos::ui::draw_button(cv, font, pal, 14, 10, 118, 28, "Processes", false, active_tab == 0);
+        cpos::ui::draw_button(cv, font, pal, 140, 10, 128, 28, "Performance", false, active_tab == 1);
 
         char up_buf[32];
         int up_p = 0;
@@ -344,14 +351,17 @@ int main() {
         char tbuf[16];
         format_uptime(tbuf, sizeof(tbuf), cpos::sys::uptime_ms());
         str_append(up_buf, up_p, sizeof(up_buf), tbuf);
-        int32_t up_w = cpos::ui::measure_label(font, up_buf, 13.5f, 1);
-        cpos::ui::draw_label(cv, font, WIN_W - up_w - 16, 15, up_buf, pal.text_secondary, 13.5f, 1);
+        int32_t up_w = cpos::ui::measure_label(font, up_buf, 12.5f, 1);
+        int32_t pill_w = up_w + 22;
+        uint32_t up_bg = dark ? 0x0C1524u : 0xE6EFF8u;
+        cpos::ui::draw_aero_pill(cv, WIN_W - pill_w - 14, 11, pill_w, 26, up_bg, up_bg, up_bg, pal.border, 230, 13);
+        cpos::ui::draw_label(cv, font, WIN_W - pill_w - 3, 17, up_buf, pal.text_secondary, 12.5f, 1);
 
         if (active_tab == 0) {
-            // Top summary strip (CPU / Memory / Processes / Threads)
-            int32_t sy = 56;
+            // Top summary metric cards
+            int32_t sy = 58;
             int32_t card_w = (WIN_W - 28 - 24) / 4;
-            int32_t card_h = 54;
+            int32_t card_h = 58;
 
             char cpu_str[16];
             format_pct10(cpu_str, sizeof(cpu_str), total_cpu_pct10);
@@ -378,155 +388,157 @@ int main() {
             str_append(thr_str, tp, sizeof(thr_str), " CPUs)");
 
             const char* titles[4] = { "CPU", "Memory", "Processes", "Threads" };
-            const char* vals[4] = { cpu_str, mem_str, proc_str, thr_str };
+            const char* vals[4]   = { cpu_str, mem_str, proc_str, thr_str };
+            const uint32_t accents[4] = { pal.accent_primary, 0x10B981u, 0xA855F7u, 0xF59E0Bu };
+
             for (int i = 0; i < 4; i++) {
                 int32_t cx = 14 + i * (card_w + 8);
-                cv.fill_rect(cx, sy, card_w, card_h, pal.card_bg);
-                cv.draw_rect(cx, sy, card_w, card_h, pal.border);
-                cpos::ui::draw_label(cv, font, cx + 10, sy + 7, titles[i], pal.text_secondary, 12.0f, 1);
-                cpos::ui::draw_label(cv, font, cx + 10, sy + 26, vals[i], pal.text_primary, 15.5f, 2);
+                cpos::ui::draw_card(cv, font, pal, cx, sy, card_w, card_h, nullptr);
+                cpos::ui::draw_aero_pill(cv, cx + 10, sy + 10, 4, card_h - 20,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, accents[i], 100),
+                                         accents[i], accents[i], accents[i], 250, 2);
+                cpos::ui::draw_label(cv, font, cx + 22, sy + 9, titles[i], pal.text_secondary, 11.5f, 1);
+                cpos::ui::draw_label(cv, font, cx + 22, sy + 28, vals[i], pal.text_primary, 15.5f, 2);
             }
 
-            // Process table container
+            // Rounded Process Table Card
             int32_t tx = 14;
-            int32_t ty = 120;
+            int32_t ty = 126;
             int32_t tw = WIN_W - 28;
-            int32_t hdr_h = 28;
+            int32_t hdr_h = 30;
             int32_t row_h = 28;
-            int32_t th = hdr_h + VISIBLE_ROWS * row_h + 2;
+            int32_t th = hdr_h + VISIBLE_ROWS * row_h + 6;
 
-            cv.fill_rect(tx, ty, tw, th, pal.card_bg);
-            cv.fill_rect(tx, ty, tw, hdr_h, pal.sidebar_bg);
-            cv.fill_rect(tx, ty + hdr_h - 1, tw, 1, pal.border);
+            cpos::ui::draw_card(cv, font, pal, tx, ty, tw, th, nullptr);
+            cv.fill_rect(tx + 2, ty + hdr_h - 1, tw - 4, 1, pal.border);
 
-            int32_t col_name = tx + 12;
-            int32_t col_pid  = tx + 216;
-            int32_t col_thr  = tx + 274;
-            int32_t col_hnd  = tx + 350;
-            int32_t col_mem  = tx + 428;
-            int32_t col_cpu  = tx + 536;
-            int32_t col_role = tx + 614;
+            int32_t col_name = tx + 16;
+            int32_t col_pid  = tx + 224;
+            int32_t col_thr  = tx + 282;
+            int32_t col_hnd  = tx + 358;
+            int32_t col_mem  = tx + 436;
+            int32_t col_cpu  = tx + 544;
+            int32_t col_role = tx + 624;
 
-            cpos::ui::draw_label(cv, font, col_name, ty + 7, "Name", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(cv, font, col_pid, ty + 7, "PID", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(cv, font, col_thr, ty + 7, "Threads", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(cv, font, col_hnd, ty + 7, "Handles", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(cv, font, col_mem, ty + 7, "Memory", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(cv, font, col_cpu, ty + 7, "CPU", pal.text_secondary, 13.0f, 1);
-            cpos::ui::draw_label(cv, font, col_role, ty + 7, "Type", pal.text_secondary, 13.0f, 1);
+            cpos::ui::draw_label(cv, font, col_name, ty + 8, "Name", pal.text_secondary, 12.5f, 1);
+            cpos::ui::draw_label(cv, font, col_pid,  ty + 8, "PID", pal.text_secondary, 12.5f, 1);
+            cpos::ui::draw_label(cv, font, col_thr,  ty + 8, "Threads", pal.text_secondary, 12.5f, 1);
+            cpos::ui::draw_label(cv, font, col_hnd,  ty + 8, "Handles", pal.text_secondary, 12.5f, 1);
+            cpos::ui::draw_label(cv, font, col_mem,  ty + 8, "Memory", pal.text_secondary, 12.5f, 1);
+            cpos::ui::draw_label(cv, font, col_cpu,  ty + 8, "CPU", pal.text_secondary, 12.5f, 1);
+            cpos::ui::draw_label(cv, font, col_role, ty + 8, "Type", pal.text_secondary, 12.5f, 1);
 
             for (int r = 0; r < VISIBLE_ROWS; r++) {
                 int idx = scroll_off + r;
                 if (idx >= row_cnt) break;
 
                 const ProcRow& pr = rows[idx];
-                int32_t ry = ty + hdr_h + r * row_h;
+                int32_t ry = ty + hdr_h + 2 + r * row_h;
                 bool sel = (static_cast<int>(pr.pid) == selected_pid);
 
                 if (sel) {
-                    cv.fill_rect(tx + 1, ry, tw - 2, row_h, pal.row_selected);
+                    uint32_t bg = pal.row_selected;
+                    cpos::ui::draw_aero_pill(cv, tx + 6, ry, tw - 12, row_h - 2,
+                                             cpos::ui::blend_rgb(0xFFFFFFu, bg, 45), bg, bg,
+                                             pal.accent_primary, 240, 6);
                 } else if ((r & 1) == 1) {
-                    cpos::ui::fill_alpha(cv, tx + 1, ry, tw - 2, row_h,
-                                         pal.mode == cpos::ui::ThemeMode::Dark ? 0xFFFFFFu : 0x000000u, 10);
+                    cpos::ui::fill_alpha(cv, tx + 8, ry, tw - 16, row_h - 2,
+                                         dark ? 0xFFFFFFu : 0x000000u, 8);
                 }
 
-                uint32_t badge = (pr.pid == 0) ? 0xF0A830u
-                                 : ((pr.caps & cpos::sys::PROC_CAP_DRIVER) ? 0x32C48Du : pal.accent_primary);
-                cv.fill_rect(col_name, ry + 8, 6, 12, badge);
+                uint32_t badge = (pr.pid == 0) ? 0xF59E0Bu
+                                 : ((pr.caps & cpos::sys::PROC_CAP_DRIVER) ? 0x10B981u : pal.accent_primary);
+                cpos::ui::draw_aero_pill(cv, col_name, ry + 7, 8, 12,
+                                         cpos::ui::blend_rgb(0xFFFFFFu, badge, 100), badge, badge, badge, 245, 3);
 
-                uint32_t fg = sel ? 0xFFFFFFu : pal.text_primary;
-                uint32_t sub = sel ? 0xE2EEFFu : pal.text_secondary;
+                uint32_t fg = sel ? (dark ? 0xFFFFFFu : pal.text_primary) : pal.text_primary;
+                uint32_t sub = sel ? (dark ? 0xDCEBFFu : pal.text_primary) : pal.text_secondary;
 
-                cpos::ui::draw_label(cv, font, col_name + 14, ry + 6, pr.name, fg, 14.0f, 1);
+                cpos::ui::draw_label(cv, font, col_name + 16, ry + 5, pr.name, fg, 13.5f, 1);
 
                 char num[16];
-                int np = 0;
-                num[0] = '\0';
+                int np = 0; num[0] = '\0';
                 u64_append(num, np, sizeof(num), pr.pid);
-                cpos::ui::draw_label(cv, font, col_pid, ry + 6, num, sub, 13.5f, 1);
+                cpos::ui::draw_label(cv, font, col_pid, ry + 5, num, sub, 13.0f, 1);
 
                 np = 0; num[0] = '\0';
                 u64_append(num, np, sizeof(num), pr.threads);
-                cpos::ui::draw_label(cv, font, col_thr, ry + 6, num, sub, 13.5f, 1);
+                cpos::ui::draw_label(cv, font, col_thr, ry + 5, num, sub, 13.0f, 1);
 
                 np = 0; num[0] = '\0';
                 u64_append(num, np, sizeof(num), pr.handles);
-                cpos::ui::draw_label(cv, font, col_hnd, ry + 6, num, sub, 13.5f, 1);
-
-                char pcpu[16];
-                format_pct10(pcpu, sizeof(pcpu), pr.cpu_pct10);
-                cpos::ui::draw_label(cv, font, col_cpu, ry + 6, pcpu, fg, 13.5f, 1);
+                cpos::ui::draw_label(cv, font, col_hnd, ry + 5, num, sub, 13.0f, 1);
 
                 char pmem[20];
                 format_mem_bytes(pmem, sizeof(pmem), pr.mem_bytes);
-                cpos::ui::draw_label(cv, font, col_mem, ry + 6, pmem, fg, 13.5f, 1);
+                cpos::ui::draw_label(cv, font, col_mem, ry + 5, pmem, fg, 13.0f, 1);
+
+                char pcpu[16];
+                format_pct10(pcpu, sizeof(pcpu), pr.cpu_pct10);
+                cpos::ui::draw_label(cv, font, col_cpu, ry + 5, pcpu, fg, 13.0f, 1);
 
                 const char* role = (pr.pid == 0) ? "Kernel"
                                    : ((pr.caps & cpos::sys::PROC_CAP_DRIVER) ? "Driver" : "App");
-                cpos::ui::draw_label(cv, font, col_role, ry + 6, role, sub, 13.0f, 1);
+                cpos::ui::draw_label(cv, font, col_role, ry + 5, role, sub, 12.5f, 1);
             }
 
-            cv.draw_rect(tx, ty, tw, th, pal.border);
-
-            // Footer action bar
-            int32_t fy = WIN_H - 44;
-            cv.fill_rect(0, fy, WIN_W, 44, pal.sidebar_bg);
-            cv.fill_rect(0, fy, WIN_W, 1, pal.border);
+            // Bottom Aero footer action bar
+            int32_t fy = WIN_H - 48;
+            cv.fill_rect(0, fy, WIN_W, 48, pal.bar_bg);
+            cv.fill_rect(0, fy, WIN_W, 1, pal.bar_border);
 
             if (status_msg[0]) {
-                cpos::ui::draw_label(cv, font, 16, fy + 14, status_msg, pal.text_secondary, 13.5f, 1);
+                cpos::ui::draw_label(cv, font, 16, fy + 16, status_msg, pal.text_secondary, 13.0f, 1);
             } else if (selected_pid >= 0) {
                 char sel_buf[48];
                 int sp = 0;
                 sel_buf[0] = '\0';
                 str_append(sel_buf, sp, sizeof(sel_buf), "Selected PID ");
                 u64_append(sel_buf, sp, sizeof(sel_buf), static_cast<uint64_t>(selected_pid));
-                cpos::ui::draw_label(cv, font, 16, fy + 14, sel_buf, pal.text_secondary, 13.5f, 1);
+                cpos::ui::draw_label(cv, font, 16, fy + 16, sel_buf, pal.text_secondary, 13.0f, 1);
             }
 
             if (row_cnt > VISIBLE_ROWS) {
-                cpos::ui::draw_button(cv, font, pal, WIN_W - 294, fy + 8, 34, 28, "^", false, false);
-                cpos::ui::draw_button(cv, font, pal, WIN_W - 254, fy + 8, 34, 28, "v", false, false);
+                cpos::ui::draw_button(cv, font, pal, WIN_W - 302, fy + 10, 34, 28, "^", false, false);
+                cpos::ui::draw_button(cv, font, pal, WIN_W - 262, fy + 10, 34, 28, "v", false, false);
             }
 
-            cpos::ui::draw_button(cv, font, pal, WIN_W - 210, fy + 8, 86, 28, "Refresh", false, false);
+            cpos::ui::draw_button(cv, font, pal, WIN_W - 218, fy + 10, 88, 28, "Refresh", false, false);
 
-            // End Process button
-            int32_t ex = WIN_W - 116;
-            int32_t ey = fy + 8;
+            int32_t ex = WIN_W - 120;
+            int32_t ey = fy + 10;
             bool can_end = (selected_pid > 0);
-            uint32_t ebg = can_end ? pal.danger : pal.card_bg;
-            cv.fill_rect(ex, ey, 102, 28, ebg);
-            cv.draw_rect(ex, ey, 102, 28, can_end ? 0xFF9090u : pal.border);
-            int32_t elw = cpos::ui::measure_label(font, "End Process", 13.5f, 1);
-            cpos::ui::draw_label(cv, font, ex + (102 - elw) / 2, ey + 7,
-                                 "End Process", can_end ? 0xFFFFFFu : pal.text_secondary, 13.5f, 1);
+            if (can_end) {
+                cpos::ui::draw_aero_pill(cv, ex, ey, 106, 28, 0xF87171u, 0xDC2626u, 0x991B1Bu, 0xFECACAu, 245, 6);
+                int32_t elw = cpos::ui::measure_label(font, "End Process", 13.5f, 1);
+                cpos::ui::draw_shadow_label(cv, font, ex + (106 - elw) / 2, ey + 7, "End Process", 0xFFFFFFu, 13.5f, 1);
+            } else {
+                cpos::ui::draw_button(cv, font, pal, ex, ey, 106, 28, "End Process", false, false);
+            }
         } else {
             // Performance Tab
             int32_t px = 14;
-            int32_t py = 56;
+            int32_t py = 58;
             int32_t pw = WIN_W - 28;
 
-            // Total CPU Card
-            cpos::ui::draw_card(cv, font, pal, px, py, pw, 146, "CPU Utilization (Total)");
+            cpos::ui::draw_card(cv, font, pal, px, py, pw, 152, "CPU Utilization (Total)");
             char tot_str[16];
             format_pct10(tot_str, sizeof(tot_str), total_cpu_pct10);
-            int32_t tsw = cpos::ui::measure_label(font, tot_str, 18.0f, 2);
-            cpos::ui::draw_label(cv, font, px + pw - tsw - 14, py + 8, tot_str, pal.accent_text, 18.0f, 2);
-            draw_history_chart(cv, pal, px + 12, py + 34, pw - 24, 100, total_hist, pal.accent_primary);
+            int32_t tsw = cpos::ui::measure_label(font, tot_str, 16.0f, 2);
+            cpos::ui::draw_label(cv, font, px + pw - tsw - 16, py + 9, tot_str, pal.accent_primary, 16.0f, 2);
+            draw_history_chart(cv, pal, px + 12, py + 40, pw - 24, 100, total_hist, pal.accent_primary);
 
-            // Per-Core Utilization Grid (up to 4 cards across or 2x2)
-            int32_t gy = py + 156;
+            int32_t gy = py + 162;
             int cores_show = imin(cpu_cnt, 8);
             int cols = (cores_show <= 2) ? imax(1, cores_show) : ((cores_show <= 4) ? 2 : 4);
             int rows_grid = (cores_show + cols - 1) / cols;
             int32_t gap = 10;
             int32_t cell_w = (pw - gap * (cols - 1)) / cols;
-            int32_t cell_h = (rows_grid == 1) ? 148 : 82;
+            int32_t cell_h = (rows_grid == 1) ? 156 : 86;
 
             static constexpr uint32_t CORE_COLORS[8] = {
-                0x3A9EF8u, 0x34C789u, 0xF2A63Au, 0xB26CF5u,
-                0x4ED4E8u, 0xF26868u, 0xA8DB48u, 0xE87AC4u
+                0x3A9EF8u, 0x10B981u, 0xF59E0Bu, 0xA855F7u,
+                0x06B6D4u, 0xF43F5Eu, 0x84CC16u, 0xEC4899u
             };
 
             for (int c = 0; c < cores_show; c++) {
@@ -535,32 +547,30 @@ int main() {
                 int32_t cx = px + col * (cell_w + gap);
                 int32_t cy = gy + r * (cell_h + gap);
 
-                cv.fill_rect(cx, cy, cell_w, cell_h, pal.card_bg);
-                cv.draw_rect(cx, cy, cell_w, cell_h, pal.border);
+                cpos::ui::draw_card(cv, font, pal, cx, cy, cell_w, cell_h, nullptr);
 
                 char clbl[16];
                 int cp = 0;
                 clbl[0] = '\0';
                 str_append(clbl, cp, sizeof(clbl), "CPU ");
                 u64_append(clbl, cp, sizeof(clbl), static_cast<uint64_t>(c));
-                cpos::ui::draw_label(cv, font, cx + 10, cy + 6, clbl, pal.text_primary, 13.5f, 1);
+                cpos::ui::draw_label(cv, font, cx + 10, cy + 7, clbl, pal.text_primary, 13.0f, 1);
 
                 char cpct[12];
                 int pp = 0;
                 cpct[0] = '\0';
                 u64_append(cpct, pp, sizeof(cpct), core_pct[c]);
                 str_append(cpct, pp, sizeof(cpct), "%");
-                int32_t pw_lbl = cpos::ui::measure_label(font, cpct, 13.5f, 1);
-                cpos::ui::draw_label(cv, font, cx + cell_w - pw_lbl - 10, cy + 6, cpct, pal.text_secondary, 13.5f, 1);
+                int32_t pw_lbl = cpos::ui::measure_label(font, cpct, 13.0f, 1);
+                cpos::ui::draw_label(cv, font, cx + cell_w - pw_lbl - 10, cy + 7, cpct, pal.text_secondary, 13.0f, 1);
 
-                draw_history_chart(cv, pal, cx + 8, cy + 26, cell_w - 16, cell_h - 34,
+                draw_history_chart(cv, pal, cx + 8, cy + 27, cell_w - 16, cell_h - 35,
                                    core_hist[c], CORE_COLORS[c & 7]);
             }
 
-            // Memory Card at bottom
-            int32_t my = gy + rows_grid * (cell_h + gap) + 2;
+            int32_t my = gy + rows_grid * (cell_h + gap) + 4;
             int32_t mh = WIN_H - my - 14;
-            if (mh >= 68) {
+            if (mh >= 72) {
                 cpos::ui::draw_card(cv, font, pal, px, my, pw, mh, "Physical Memory");
 
                 char mstat[64];
@@ -572,10 +582,10 @@ int main() {
                 str_append(mstat, mp, sizeof(mstat), " MiB total (");
                 u64_append(mstat, mp, sizeof(mstat), static_cast<uint64_t>(ram_pct));
                 str_append(mstat, mp, sizeof(mstat), "%)");
-                int32_t msw = cpos::ui::measure_label(font, mstat, 13.5f, 1);
-                cpos::ui::draw_label(cv, font, px + pw - msw - 14, my + 10, mstat, pal.text_secondary, 13.5f, 1);
+                int32_t msw = cpos::ui::measure_label(font, mstat, 12.5f, 1);
+                cpos::ui::draw_label(cv, font, px + pw - msw - 16, my + 10, mstat, pal.text_secondary, 12.5f, 1);
 
-                draw_progress_bar(cv, pal, px + 12, my + 38, pw - 24, 18, ram_pct, 0x34C789u);
+                draw_aero_progress(cv, pal, px + 14, my + 44, pw - 28, 18, ram_pct, 0x10B981u);
             }
         }
 
@@ -603,15 +613,15 @@ int main() {
                 int32_t my = static_cast<int32_t>(msg.a1);
                 status_msg[0] = '\0';
 
-                if (hit(mx, my, 14, 9, 118, 28)) {
+                if (hit(mx, my, 14, 10, 118, 28)) {
                     active_tab = 0;
                     need_render = true;
-                } else if (hit(mx, my, 140, 9, 128, 28)) {
+                } else if (hit(mx, my, 140, 10, 128, 28)) {
                     active_tab = 1;
                     need_render = true;
                 } else if (active_tab == 0) {
                     int32_t tx = 14;
-                    int32_t ty = 120 + 28;
+                    int32_t ty = 126 + 32;
                     int32_t tw = WIN_W - 28;
                     int32_t row_h = 28;
                     if (hit(mx, my, tx, ty, tw, VISIBLE_ROWS * row_h)) {
@@ -623,28 +633,28 @@ int main() {
                         }
                     }
 
-                    int32_t fy = WIN_H - 44;
-                    if (row_cnt > VISIBLE_ROWS && hit(mx, my, WIN_W - 294, fy + 8, 34, 28)) {
+                    int32_t fy = WIN_H - 48;
+                    if (row_cnt > VISIBLE_ROWS && hit(mx, my, WIN_W - 302, fy + 10, 34, 28)) {
                         if (scroll_off > 0) scroll_off--;
                         need_render = true;
-                    } else if (row_cnt > VISIBLE_ROWS && hit(mx, my, WIN_W - 254, fy + 8, 34, 28)) {
+                    } else if (row_cnt > VISIBLE_ROWS && hit(mx, my, WIN_W - 262, fy + 10, 34, 28)) {
                         int max_s = imax(0, row_cnt - VISIBLE_ROWS);
                         if (scroll_off < max_s) scroll_off++;
                         need_render = true;
-                    } else if (hit(mx, my, WIN_W - 210, fy + 8, 86, 28)) {
+                    } else if (hit(mx, my, WIN_W - 218, fy + 10, 88, 28)) {
                         sample_system(false);
                         need_render = true;
-                    } else if (hit(mx, my, WIN_W - 116, fy + 8, 102, 28)) {
+                    } else if (hit(mx, my, WIN_W - 120, fy + 10, 106, 28)) {
                         end_selected();
                         need_render = true;
                     }
                 }
             } else if (msg.type == cpos::sys::MSG_KEY_EVENT && msg.a1 == 1) {
                 uint32_t sc = static_cast<uint32_t>(msg.a0);
-                if (sc == 0x0F) { // Tab
+                if (sc == 0x0F) {
                     active_tab = 1 - active_tab;
                     need_render = true;
-                } else if (active_tab == 0 && (sc == 0x48 || sc == 0x148)) { // Up
+                } else if (active_tab == 0 && (sc == 0x48 || sc == 0x148)) {
                     for (int i = 1; i < row_cnt; i++) {
                         if (static_cast<int>(rows[i].pid) == selected_pid) {
                             selected_pid = static_cast<int>(rows[i - 1].pid);
@@ -653,7 +663,7 @@ int main() {
                             break;
                         }
                     }
-                } else if (active_tab == 0 && (sc == 0x50 || sc == 0x150)) { // Down
+                } else if (active_tab == 0 && (sc == 0x50 || sc == 0x150)) {
                     for (int i = 0; i < row_cnt - 1; i++) {
                         if (static_cast<int>(rows[i].pid) == selected_pid) {
                             selected_pid = static_cast<int>(rows[i + 1].pid);
@@ -662,7 +672,7 @@ int main() {
                             break;
                         }
                     }
-                } else if (active_tab == 0 && (sc == 0x53 || sc == 0x153)) { // Delete
+                } else if (active_tab == 0 && (sc == 0x53 || sc == 0x153)) {
                     end_selected();
                     need_render = true;
                 }
@@ -672,13 +682,6 @@ int main() {
         uint64_t now_ms = cpos::sys::uptime_ms();
         if (now_ms - last_sample_ms >= 500) {
             last_sample_ms = now_ms;
-            cpos::ui::ThemeMode nm = mode;
-            cpos::ui::AccentColor na = accent;
-            if (nm != mode || na != accent) {
-                mode = nm;
-                accent = na;
-                pal = cpos::ui::make_palette(mode, accent);
-            }
             sample_system(true);
             need_render = true;
         }

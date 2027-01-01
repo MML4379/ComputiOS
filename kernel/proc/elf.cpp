@@ -168,7 +168,7 @@ namespace elf {
 
         kfree(buf);
         if (pid >= 0) {
-            constexpr const char* DRV_PREFIX = "1:/cpos/system/drivers/";
+            constexpr const char* DRV_PREFIX = "1:/cpos/drivers/";
             bool is_driver = true;
             for (int i = 0; DRV_PREFIX[i]; i++) {
                 if (vfs_path[i] != DRV_PREFIX[i]) { is_driver = false; break; }
